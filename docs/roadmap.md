@@ -21,7 +21,6 @@ Misfires found by the secondary corpus (`eval/README.md`).
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| B2 | Drop the blank line a removed span leaves behind without touching pre-existing blank lines. | later |
 
 ## Block C - Configuration
 

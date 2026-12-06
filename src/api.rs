@@ -776,18 +776,28 @@ fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     merged
 }
 
-/// Remove every byte range in `spans`, leaving the rest of the file byte-identical.
+/// Remove every byte range in `spans`. A span stops before the newline that ends
+/// the removed block, so that newline is dropped with it rather than left behind as
+/// a blank line; blank lines already in the file are untouched.
 fn remove_spans(content: &str, spans: &[(usize, usize)]) -> Option<String> {
     let mut output = String::with_capacity(content.len());
     let mut cursor = 0;
-    for &(start, end) in spans {
+    for (index, &(start, end)) in spans.iter().enumerate() {
         if start < cursor || end < start || end > content.len() {
             return None;
         }
-        output.push_str(content.get(cursor..start)?);
+        let mut from = cursor;
+        if index > 0 && content.as_bytes().get(from) == Some(&b'\n') {
+            from += 1;
+        }
+        output.push_str(content.get(from..start)?);
         cursor = end;
     }
-    output.push_str(content.get(cursor..)?);
+    let mut tail_from = cursor;
+    if content.as_bytes().get(tail_from) == Some(&b'\n') {
+        tail_from += 1;
+    }
+    output.push_str(content.get(tail_from..)?);
     Some(output)
 }
 
