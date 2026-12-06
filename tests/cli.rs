@@ -391,7 +391,7 @@ fn cli_given_strip_with_approved_duplicate_removes_the_flagged_copy() -> std::io
         "stderr: {stderr}"
     );
     let after = std::fs::read_to_string(root.join("tests/test_a.py"))?;
-    assert_eq!(after, "def test_a():\n    assert add(1, 2) == 3\n\n");
+    assert_eq!(after, "def test_a():\n    assert add(1, 2) == 3\n");
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -428,7 +428,7 @@ fn cli_given_strip_removes_the_whole_block_including_decorators() -> std::io::Re
     );
     assert_eq!(
         std::fs::read_to_string(root.join("tests/test_a.py"))?,
-        "\n\n\ndef test_b():\n    assert x\n"
+        "\n\ndef test_b():\n    assert x\n"
     );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
@@ -469,7 +469,7 @@ fn cli_given_strip_merges_overlapping_approvals_into_one_removal() -> std::io::R
         "stderr: {stderr}"
     );
     let after = std::fs::read_to_string(root.join("tests/test_a.py"))?;
-    assert_eq!(after, "def test_a():\n    assert add(1, 2) == 3\n\n\n");
+    assert_eq!(after, "def test_a():\n    assert add(1, 2) == 3\n");
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -551,7 +551,7 @@ fn cli_given_strip_approved_removal_writes_atomically_and_leaves_no_temporary()
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     assert_eq!(
         std::fs::read_to_string(root.join("tests/test_a.py"))?,
-        "def test_a():\n    assert add(1, 2) == 3\n\n"
+        "def test_a():\n    assert add(1, 2) == 3\n"
     );
     let leftovers: Vec<_> = std::fs::read_dir(root.join("tests"))?
         .filter_map(Result::ok)
@@ -598,7 +598,7 @@ fn cleanup_pass_driver_removes_only_the_approved_candidate()
     );
     assert_eq!(
         std::fs::read_to_string(root.join("tests/test_a.py"))?,
-        "def test_a():\n    assert add(1, 2) == 3\n\n"
+        "def test_a():\n    assert add(1, 2) == 3\n"
     );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
@@ -754,5 +754,59 @@ fn cli_given_remove_entry_with_the_rules_alias_still_approves() -> std::io::Resu
         stderr.contains("cleanup pass (balanced): 1 removed, 0 kept awaiting approval."),
         "stderr: {stderr}"
     );
+    Ok(())
+}
+
+#[test]
+fn cli_given_strip_keeps_a_pre_existing_blank_separator() -> std::io::Result<()> {
+    // given: one blank line already separates the two tests
+    let root = prepare_root("kept-blank")?;
+    let content =
+        "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    assert add(1, 2) == 3\n";
+    write_test_file(&root, "tests/test_a.py", content)?;
+    write_remove_config(
+        &root,
+        r#"{"glob":"tests/*.py","rules":["duplicate-test"],"reason":"duplicate of an existing test"}"#,
+    )?;
+    let input = strip_payload(&root, "tests/test_a.py", content);
+
+    // when
+    let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+
+    // then: the separator survives; only the newline the removed block ended on is gone
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("tests/test_a.py"))?,
+        "def test_a():\n    assert add(1, 2) == 3\n\n"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn cli_given_strip_keeps_every_pre_existing_blank_separator() -> std::io::Result<()> {
+    // given: two blank lines already separate the two tests
+    let root = prepare_root("kept-blanks")?;
+    let content =
+        "def test_a():\n    assert add(1, 2) == 3\n\n\ndef test_b():\n    assert add(1, 2) == 3\n";
+    write_test_file(&root, "tests/test_a.py", content)?;
+    write_remove_config(
+        &root,
+        r#"{"glob":"tests/*.py","rules":["duplicate-test"],"reason":"duplicate of an existing test"}"#,
+    )?;
+    let input = strip_payload(&root, "tests/test_a.py", content);
+
+    // when
+    let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+
+    // then: both separators survive, so the gap is exactly what was already there
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("tests/test_a.py"))?,
+        "def test_a():\n    assert add(1, 2) == 3\n\n\n"
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
