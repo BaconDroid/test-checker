@@ -176,6 +176,9 @@ the wrapper assumes a POSIX shell: `command -v`, `cat`, and `>&2` must exist. On
 wire the binary directly (`test-checker.exe`) or run it through a shell that provides them; this
 command text does not claim native Windows support.
 
+An agent setting this up should follow [`skills/setup-test-checker-hook/SKILL.md`](skills/setup-test-checker-hook/SKILL.md),
+which covers the build, this wiring, and `scripts/doctor.sh`.
+
 ## Contract
 
 - **stdin**: `{ "tool_name": "Write"|"Edit"|"MultiEdit", "tool_input": { "file_path"?, "content"?,
