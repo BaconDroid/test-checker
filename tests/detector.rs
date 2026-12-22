@@ -760,6 +760,56 @@ fn detect_edit_given_mass_rewrite_demotes_assertion_removal_to_low() {
 }
 
 #[test]
+fn detect_edit_given_mass_rewrite_deleting_test_without_replacement_reports_test_removed_high() {
+    // given: more than 40% of a 20+ line file is rewritten, deleting tests and adding no new test
+    let detector = TestDetector::new();
+    let old = "#[test]\nfn t1() {\n    assert_eq!(a(), 1);\n}\n\n#[test]\nfn t2() {\n    assert_eq!(b(), 2);\n}\n\n#[test]\nfn t3() {\n    assert_eq!(c(), 3);\n}\n\n#[test]\nfn t4() {\n    assert_eq!(d(), 4);\n}\n\n#[test]\nfn t5() {\n    assert_eq!(e(), 5);\n}\n";
+    let new = "#[test]\nfn t1() {\n    assert_eq!(a(), 1);\n}\n\n#[test]\nfn t2() {\n    assert_eq!(b(), 2);\n}\n";
+
+    // when
+    let findings = detector.detect_edit(old, new, "tests/app_test.rs", true, true);
+    let removed: Vec<_> = findings
+        .iter()
+        .filter(|finding| finding.rule == "test-removed")
+        .collect();
+
+    // then: no replacement test was added, so the deletion stays High and blocks the default gate
+    assert!(!removed.is_empty(), "findings: {findings:?}");
+    assert!(
+        removed
+            .iter()
+            .all(|finding| finding.confidence == Confidence::High),
+        "findings: {removed:?}"
+    );
+}
+
+#[test]
+fn detect_edit_given_mass_rewrite_with_added_test_demotes_test_removal_to_low() {
+    // given: more than 40% of a 20+ line file is rewritten and a new test body is added
+    let detector = TestDetector::new();
+    let old = "#[test]\nfn t1() {\n    assert_eq!(a(), 1);\n}\n\n#[test]\nfn t2() {\n    assert_eq!(b(), 2);\n}\n\n#[test]\nfn t3() {\n    assert_eq!(c(), 3);\n}\n\n#[test]\nfn t4() {\n    assert_eq!(d(), 4);\n}\n\n#[test]\nfn t5() {\n    assert_eq!(e(), 5);\n}\n";
+    let new = "#[test]\nfn t1() {\n    assert_eq!(a(), 1);\n}\n\n#[test]\nfn replacement() {\n    assert_eq!(z(), 26);\n}\n";
+
+    // when
+    let findings = detector.detect_edit(old, new, "tests/app_test.rs", true, true);
+    let removed: Vec<_> = findings
+        .iter()
+        .filter(|finding| finding.rule == "test-removed")
+        .collect();
+
+    // then: a replacement test body was added, so the deletion is demoted to Low
+    assert!(!removed.is_empty(), "findings: {findings:?}");
+    assert!(
+        removed
+            .iter()
+            .all(|finding| finding.confidence == Confidence::Low
+                && finding.message.contains("Refactor-shaped")
+                && finding.message.contains("new test body")),
+        "findings: {removed:?}"
+    );
+}
+
+#[test]
 fn detect_edit_given_one_deletion_in_a_large_file_stays_high() {
     // given: a 20+ line file loses one test (under 40% of its lines)
     let detector = TestDetector::new();

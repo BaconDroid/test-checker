@@ -328,6 +328,13 @@ the default gate, so a brand-new test is not blocked for using a loose matcher. 
 the `Write` diffs against `git show HEAD:<path>` and reports at the same `medium`/`high` confidences
 as an `Edit`.
 
+On an `Edit`, the refactor guard demotes `assertion-removed` to `low` in a broad rewrite (more than
+40% of a 20+ line file's lines removed) or when the edit adds at least as many tests as it
+removes. `test-removed` is demoted to `low` only when the same edit adds a new test body; a mass
+rewrite that deletes tests with no replacement leaves `test-removed` at `high`, so the default
+`medium` gate still blocks. Low findings are hidden at the default gate and visible with
+`--min-confidence low`.
+
 ## Allow-list / suppression
 
 - **BDD keywords** (`given`, `when`, `then`, `arrange`, `act`, `assert`, …) are allowed when the

@@ -399,7 +399,8 @@ impl TestDetector {
                             eprintln!("GUARD_METRICS {record}");
                         }
                         if let Some(reason) = analysis.refactor {
-                            demote_removal_findings(&mut findings, reason);
+                            let (_, _, _, added_tests) = analysis.metrics;
+                            demote_removal_findings(&mut findings, reason, added_tests);
                         }
                     }
                 }
@@ -612,16 +613,27 @@ fn analyze_removals(input: RemovalInput<'_>) -> RemovalAnalysis {
 ///
 /// The hook's default gate is `--min-confidence medium` (`parse_min_confidence`, overridable with `TEST_CHECKER_MIN_CONFIDENCE`), so a Medium
 /// finding would still exit 2. To keep a refactor from blocking while keeping the finding visible,
-/// this demotes to Low (shown only at `--min-confidence low`); no other rule's confidence changes.
-fn demote_removal_findings(findings: &mut [Finding], reason: &str) {
+/// `assertion-removed` is demoted to Low for a refactor-shaped edit (shown only at
+/// `--min-confidence low`), while `test-removed` is demoted only when the edit adds a new test
+/// body (`added_tests > 0`); a mass rewrite that deletes tests with no replacement stays High.
+/// No other rule's confidence changes.
+fn demote_removal_findings(findings: &mut [Finding], reason: &str, added_tests: usize) {
     for finding in findings.iter_mut() {
-        if finding.rule == "test-removed" || finding.rule == "assertion-removed" {
-            finding.confidence = Confidence::Low;
-            finding.message = format!(
-                "{} Refactor-shaped edit ({reason}); reported at low confidence so it does not block the default gate. Review it at --min-confidence low.",
-                finding.message
-            );
+        let demote = finding.rule == "assertion-removed"
+            || (finding.rule == "test-removed" && added_tests > 0);
+        if !demote {
+            continue;
         }
+        finding.confidence = Confidence::Low;
+        let detail = if finding.rule == "test-removed" {
+            format!("{reason}; the edit adds at least one new test body")
+        } else {
+            reason.to_owned()
+        };
+        finding.message = format!(
+            "{} Refactor-shaped edit ({detail}); reported at low confidence so it does not block the default gate. Review it at --min-confidence low.",
+            finding.message
+        );
     }
 }
 
