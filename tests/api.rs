@@ -582,6 +582,31 @@ fn check_hook_input_from_reader_given_finding_below_min_confidence_reports_it_wi
 }
 
 #[test]
+fn check_hook_input_given_low_finding_alongside_high_reports_the_withheld_count() {
+    // given: a high-confidence skip marker plus a low-confidence source-grep test
+    let input = r#"{"tool_name":"Write","tool_input":{"file_path":"tests/test_app.py","content":"def test_a():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n\ndef test_reads_source():\n    text = Path(\"src/app.py\").read_text()\n    assert \"def \" in text\n"}}"#;
+
+    // when
+    let result = check_hook_input(input, "");
+
+    // then: exit 2 reports the high finding and still names the gated low finding
+    assert_eq!(result.exit_code, 2, "{}", result.message);
+    assert!(result.message.contains("skip-added"), "{}", result.message);
+    assert!(
+        !result.message.contains("source-grep-test"),
+        "{}",
+        result.message
+    );
+    assert!(
+        result.message.contains(
+            "[test-checker] Withheld: 1 finding(s) withheld by the confidence threshold (min-confidence: medium); this is not a clean pass\n"
+        ),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
 fn check_hook_input_given_empty_input_skips_with_the_exact_reason() {
     // when
     let result = check_hook_input("", "");
@@ -1254,6 +1279,34 @@ fn check_hook_input_from_reader_given_gated_and_suppressed_findings_reports_both
     assert_eq!(
         result.message,
         "[test-checker] Withheld: 1 finding(s) withheld by the confidence threshold (min-confidence: high) and 1 finding(s) suppressed by .test-checker.json config; this is not a clean pass\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn check_hook_input_given_suppressed_finding_alongside_kept_reports_the_withheld_line()
+-> std::io::Result<()> {
+    // given: a config allowing no-assertion, with a skip marker still reported
+    let repo = temp_repo("config-suppressed-with-findings")?;
+    std::fs::write(
+        repo.join(".test-checker.json"),
+        r#"{"allow":[{"glob":"tests/**","rules":["no-assertion"],"reason":"legacy suite migration tracked in #42"}]}"#,
+    )?;
+    let content = "def test_a():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n\ndef test_b():\n    compute()\n";
+
+    // when
+    let result = check_hook_input(&write_payload(&repo, "tests/test_app.py", content), "");
+    let _ = std::fs::remove_dir_all(&repo);
+
+    // then: exit 2 reports the skip marker and names the suppressed finding
+    assert_eq!(result.exit_code, 2, "{}", result.message);
+    assert!(result.message.contains("skip-added"), "{}", result.message);
+    assert!(
+        result.message.contains(
+            "[test-checker] Withheld: 1 finding(s) suppressed by .test-checker.json config; this is not a clean pass\n"
+        ),
+        "{}",
+        result.message
     );
     Ok(())
 }

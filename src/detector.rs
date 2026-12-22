@@ -106,8 +106,28 @@ pub(crate) enum DetectError {
     Internal(String),
 }
 
-/// The detector's findings, or the reason the check could not run.
-pub(crate) type DetectResult = Result<Vec<Finding>, DetectError>;
+/// Detection results plus the comment byte ranges from the same parse, so a caller that indexes
+/// suppression markers does not parse the content a second time.
+#[derive(Debug)]
+pub(crate) struct Detection {
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) comment_ranges: Vec<(usize, usize)>,
+    /// Populated only by `detect_checked_with_spans`.
+    pub(crate) test_spans: Vec<TestSpan>,
+}
+
+impl Detection {
+    const fn empty(comment_ranges: Vec<(usize, usize)>) -> Self {
+        Self {
+            findings: Vec::new(),
+            comment_ranges,
+            test_spans: Vec::new(),
+        }
+    }
+}
+
+/// The detector's findings and comment ranges, or the reason the check could not run.
+pub(crate) type DetectResult = Result<Detection, DetectError>;
 
 /// Print one JSON line of refactor-guard inputs per edit when set. Off by default; read only for
 /// `eval/guard_thresholds.py`, never to change a finding.
@@ -175,13 +195,13 @@ impl TestDetector {
             include_commented_out_tests,
             include_body_tests,
         )
+        .map(|detection| detection.findings)
         .unwrap_or_default()
     }
 
     /// Analyze a whole file, reporting a failed check instead of degrading it to no findings.
     ///
     /// The detector is stateless, so `self` is only here to mirror the public method.
-    #[allow(clippy::unused_self)]
     pub(crate) fn detect_checked(
         &self,
         content: &str,
@@ -189,16 +209,53 @@ impl TestDetector {
         include_commented_out_tests: bool,
         include_body_tests: bool,
     ) -> DetectResult {
+        self.detect_checked_inner(
+            content,
+            file_path,
+            include_commented_out_tests,
+            include_body_tests,
+            false,
+        )
+    }
+
+    /// Whole-file analysis that also returns the test spans from the same parse.
+    pub(crate) fn detect_checked_with_spans(
+        &self,
+        content: &str,
+        file_path: &str,
+        include_commented_out_tests: bool,
+        include_body_tests: bool,
+    ) -> DetectResult {
+        self.detect_checked_inner(
+            content,
+            file_path,
+            include_commented_out_tests,
+            include_body_tests,
+            true,
+        )
+    }
+
+    #[allow(clippy::unused_self)]
+    fn detect_checked_inner(
+        &self,
+        content: &str,
+        file_path: &str,
+        include_commented_out_tests: bool,
+        include_body_tests: bool,
+        capture_test_spans: bool,
+    ) -> DetectResult {
         reset_parse_budget();
         if !(include_commented_out_tests || include_body_tests) {
-            return Ok(Vec::new());
+            return Ok(Detection::empty(comment_ranges(content, file_path)));
         }
         let Some(name) = analyzable_language_for_path(file_path) else {
-            return Ok(Vec::new());
+            return Ok(Detection::empty(Vec::new()));
         };
         let runtime = runtime_by_name(name)?;
         let source = content.as_bytes();
         let tree = parse_with_runtime(&runtime, source, file_path)?;
+        let mut comment_ranges = Vec::new();
+        collect_comment_ranges(&runtime, &tree, source, &mut comment_ranges);
 
         let mut findings = Vec::new();
         if include_commented_out_tests {
@@ -210,20 +267,47 @@ impl TestDetector {
                 &HashSet::new(),
             ));
         }
+        let bodies = if include_body_tests || capture_test_spans {
+            runtime
+                .test_query
+                .as_ref()
+                .map(|query| capture_bodies(&runtime, query, &tree, source))
+        } else {
+            None
+        };
         if include_body_tests {
-            if let Some(query) = &runtime.test_query {
-                let bodies = capture_bodies(&runtime, query, &tree, source);
+            if let Some(bodies) = &bodies {
                 let masked = masked_view(&runtime, &tree, content);
                 findings.extend(analyze_new_bodies(
                     &runtime.name,
                     file_path,
                     content,
                     masked.as_deref().unwrap_or(content),
-                    &bodies,
+                    bodies,
                 ));
             }
         }
-        Ok(dedupe(findings))
+        let test_spans = if capture_test_spans {
+            bodies
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|body| TestSpan {
+                    start_byte: body.start_byte,
+                    end_byte: body.end_byte,
+                    start_row: body.start_row,
+                    end_row: body.end_row,
+                    name: body.name.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Detection {
+            findings: dedupe(findings),
+            comment_ranges,
+            test_spans,
+        })
     }
 
     /// The test blocks in `content`, each with the attribute/marker lines that gate it.
@@ -278,6 +362,7 @@ impl TestDetector {
             include_commented_out_tests,
             include_body_tests,
         )
+        .map(|detection| detection.findings)
         .unwrap_or_default()
     }
 
@@ -295,10 +380,10 @@ impl TestDetector {
     ) -> DetectResult {
         reset_parse_budget();
         if !(include_commented_out_tests || include_body_tests) {
-            return Ok(Vec::new());
+            return Ok(Detection::empty(comment_ranges(new_string, file_path)));
         }
         let Some(name) = analyzable_language_for_path(file_path) else {
-            return Ok(Vec::new());
+            return Ok(Detection::empty(Vec::new()));
         };
         let runtime = runtime_by_name(name)?;
         let source = new_string.as_bytes();
@@ -313,6 +398,8 @@ impl TestDetector {
                 file_path,
             )?)
         };
+        let mut comment_ranges = Vec::new();
+        collect_comment_ranges(&runtime, &tree, source, &mut comment_ranges);
 
         let mut findings = Vec::new();
         if include_commented_out_tests {
@@ -406,7 +493,11 @@ impl TestDetector {
                 }
             }
         }
-        Ok(dedupe(findings))
+        Ok(Detection {
+            findings: dedupe(findings),
+            comment_ranges,
+            test_spans: Vec::new(),
+        })
     }
 }
 
