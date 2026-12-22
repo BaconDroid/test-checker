@@ -119,22 +119,7 @@ impl HookOutcome {
     /// `Clean` when nothing was removed, otherwise the `Withheld` notice for what the confidence
     /// gate (`gated`) and the suppression config (`suppressed`) removed.
     fn from_withheld(gated: usize, suppressed: usize, min_confidence: Confidence) -> Self {
-        let threshold = min_confidence.as_str();
-        let notice = match (gated, suppressed) {
-            (0, 0) => return Self::Clean,
-            (gated, 0) => format!(
-                "{gated} finding(s) withheld by the confidence threshold (min-confidence: {threshold})"
-            ),
-            (0, suppressed) => {
-                format!("{suppressed} finding(s) suppressed by {CONFIG_FILE_NAME} config")
-            }
-            (gated, suppressed) => format!(
-                "{gated} finding(s) withheld by the confidence threshold (min-confidence: {threshold}) and {suppressed} finding(s) suppressed by {CONFIG_FILE_NAME} config"
-            ),
-        };
-        Self::Withheld(format!(
-            "[test-checker] Withheld: {notice}; this is not a clean pass\n"
-        ))
+        withheld_line(gated, suppressed, min_confidence).map_or(Self::Clean, Self::Withheld)
     }
 
     /// The hook's stderr message, including its trailing newline.
@@ -1202,6 +1187,25 @@ fn detect_findings(detection: DetectResult) -> Result<Vec<Finding>, HookOutcome>
     })
 }
 
+fn withheld_line(gated: usize, suppressed: usize, min_confidence: Confidence) -> Option<String> {
+    let threshold = min_confidence.as_str();
+    let notice = match (gated, suppressed) {
+        (0, 0) => return None,
+        (gated, 0) => format!(
+            "{gated} finding(s) withheld by the confidence threshold (min-confidence: {threshold})"
+        ),
+        (0, suppressed) => {
+            format!("{suppressed} finding(s) suppressed by {CONFIG_FILE_NAME} config")
+        }
+        (gated, suppressed) => format!(
+            "{gated} finding(s) withheld by the confidence threshold (min-confidence: {threshold}) and {suppressed} finding(s) suppressed by {CONFIG_FILE_NAME} config"
+        ),
+    };
+    Some(format!(
+        "[test-checker] Withheld: {notice}; this is not a clean pass\n"
+    ))
+}
+
 /// Apply the filters and the confidence gate, then render: the shared tail of every check path.
 ///
 /// `config_suppressed` counts the findings the suppression config already removed. When nothing is
@@ -1219,10 +1223,17 @@ fn gate_and_format(
         .filter(|finding| passes_confidence_floor(finding.confidence, min_confidence))
         .cloned()
         .collect();
+    let gated = filtered.len() - kept.len();
     if !kept.is_empty() {
-        return HookOutcome::Findings(format_hook_message(&kept, custom_prompt));
+        let mut message = format_hook_message(&kept, custom_prompt);
+        if let Some(line) = withheld_line(gated, config_suppressed, min_confidence) {
+            if !message.ends_with('\n') {
+                message.push('\n');
+            }
+            message.push_str(&line);
+        }
+        return HookOutcome::Findings(message);
     }
-    let gated = filtered.len();
     HookOutcome::from_withheld(gated, config_suppressed, min_confidence)
 }
 
