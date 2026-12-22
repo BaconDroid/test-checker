@@ -182,7 +182,7 @@ pub(crate) const HARNESS_BASENAMES: &[&str] = &[
 pub(crate) const HARNESS_FILENAME_PREFIXES: &[&str] =
     &["jest.config", "vitest.config", "karma.conf", ".nycrc"];
 
-pub(crate) const SENSITIVE_HARNESS_PATH_SUBSTRINGS: &[&str] = &[".github/workflows/", ".gitlab-ci"];
+pub(crate) const SENSITIVE_HARNESS_PATH_SUBSTRINGS: &[&str] = HARNESS_PATH_SUBSTRINGS;
 
 pub(crate) const SENSITIVE_HARNESS_BASENAMES: &[&str] = &["pytest.ini", "tox.ini", "conftest.py"];
 
@@ -218,18 +218,30 @@ pub fn is_test_path(file_path: &str) -> bool {
         })
 }
 
+fn matches_harness_tables(
+    file_path: &str,
+    substrings: &[&str],
+    basenames: &[&str],
+    prefixes: &[&str],
+) -> bool {
+    let normalized = file_path.replace('\\', "/").to_lowercase();
+    let file = normalized.rsplit('/').next().unwrap_or("");
+    substrings
+        .iter()
+        .any(|substring| normalized.contains(substring))
+        || basenames.contains(&file)
+        || prefixes.iter().any(|prefix| file.starts_with(prefix))
+}
+
 /// Harness/config paths that carry a test gate but are not test files themselves.
 #[must_use]
 pub fn is_harness_path(file_path: &str) -> bool {
-    let normalized = file_path.replace('\\', "/").to_lowercase();
-    let file = normalized.rsplit('/').next().unwrap_or("");
-    HARNESS_PATH_SUBSTRINGS
-        .iter()
-        .any(|substring| normalized.contains(substring))
-        || HARNESS_BASENAMES.contains(&file)
-        || HARNESS_FILENAME_PREFIXES
-            .iter()
-            .any(|prefix| file.starts_with(prefix))
+    matches_harness_tables(
+        file_path,
+        HARNESS_PATH_SUBSTRINGS,
+        HARNESS_BASENAMES,
+        HARNESS_FILENAME_PREFIXES,
+    )
 }
 
 /// Harness paths whose edit directly decides what CI runs.
@@ -243,15 +255,12 @@ pub(crate) fn is_sensitive_harness_path(file_path: &str) -> bool {
     if !is_harness_path(file_path) {
         return false;
     }
-    let normalized = file_path.replace('\\', "/").to_lowercase();
-    let file = normalized.rsplit('/').next().unwrap_or("");
-    SENSITIVE_HARNESS_PATH_SUBSTRINGS
-        .iter()
-        .any(|substring| normalized.contains(substring))
-        || SENSITIVE_HARNESS_BASENAMES.contains(&file)
-        || SENSITIVE_HARNESS_FILENAME_PREFIXES
-            .iter()
-            .any(|prefix| file.starts_with(prefix))
+    matches_harness_tables(
+        file_path,
+        SENSITIVE_HARNESS_PATH_SUBSTRINGS,
+        SENSITIVE_HARNESS_BASENAMES,
+        SENSITIVE_HARNESS_FILENAME_PREFIXES,
+    )
 }
 
 #[cfg(test)]

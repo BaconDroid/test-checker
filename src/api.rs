@@ -7,7 +7,7 @@ use crate::detector::{DetectError, DetectResult, TestDetector, TestSpan, comment
 use crate::engine::{self, null_default};
 use crate::filters::{
     CONFIG_FILE_NAME, SuppressionConfig, SuppressionIndex, apply_filters_without_suppression,
-    has_marker_in_comments, is_config_path,
+    git_root, has_marker_in_comments, is_config_path,
 };
 use crate::language::{analyzable_language_for_path, is_harness_path, is_test_path};
 use crate::models::{Confidence, Edit, Finding, StripPolicy};
@@ -348,19 +348,14 @@ fn evaluate(
         Err(skip_result) => return skip_result,
     };
 
-    let suppressed = retain_unsuppressed(&mut findings, &suppression_config, file_path);
-    findings.extend(invalid_markers);
-    findings.extend(suppression_config.invalid_findings());
-    if marker_added {
-        findings.push(Finding::new(
-            "allow-added",
-            Confidence::Medium,
-            "A test-checker opt-out marker was added in this change; suppressing findings you just introduced is suspicious.",
-            1,
-            file_path,
-            "",
-        ));
-    }
+    let suppressed = finalize_change_findings(
+        &mut findings,
+        invalid_markers,
+        &suppression_config,
+        file_path,
+        file_path,
+        marker_added,
+    );
 
     apply_baseline_note(
         gate_and_format(&findings, custom_prompt, min_confidence, suppressed),
@@ -551,19 +546,14 @@ fn evaluate_strip(
         Ok(change) => change,
         Err(skip_result) => return skip_result,
     };
-    let suppressed = retain_unsuppressed(&mut findings, suppression_config, file_path);
-    findings.extend(invalid_markers);
-    findings.extend(suppression_config.invalid_findings());
-    if marker_added {
-        findings.push(Finding::new(
-            "allow-added",
-            Confidence::Medium,
-            "A test-checker opt-out marker was added in this change; suppressing findings you just introduced is suspicious.",
-            1,
-            file_path,
-            "",
-        ));
-    }
+    let suppressed = finalize_change_findings(
+        &mut findings,
+        invalid_markers,
+        suppression_config,
+        file_path,
+        file_path,
+        marker_added,
+    );
     strip_report(
         &findings,
         suppressed,
@@ -604,20 +594,43 @@ fn analyze_whole_file(
         SuppressionIndex::from_content(content, &added, &comment_ranges(content, file_path));
     findings.retain(|finding| !index.is_suppressed(finding));
     let invalid_markers = index.invalid_findings(file_path);
-    let suppressed = retain_unsuppressed(&mut findings, suppression_config, match_path);
+    let suppressed = finalize_change_findings(
+        &mut findings,
+        invalid_markers,
+        suppression_config,
+        match_path,
+        file_path,
+        has_marker_in_comments(content, None, &comment_ranges(content, file_path)),
+    );
+    Ok((findings, suppressed))
+}
+
+fn allow_added_finding(file_path: &str) -> Finding {
+    Finding::new(
+        "allow-added",
+        Confidence::Medium,
+        "A test-checker opt-out marker was added in this change; suppressing findings you just introduced is suspicious.",
+        1,
+        file_path,
+        "",
+    )
+}
+
+fn finalize_change_findings(
+    findings: &mut Vec<Finding>,
+    invalid_markers: Vec<Finding>,
+    suppression_config: &SuppressionConfig,
+    suppression_path: &str,
+    file_path: &str,
+    marker_added: bool,
+) -> usize {
+    let suppressed = retain_unsuppressed(findings, suppression_config, suppression_path);
     findings.extend(invalid_markers);
     findings.extend(suppression_config.invalid_findings());
-    if has_marker_in_comments(content, None, &comment_ranges(content, file_path)) {
-        findings.push(Finding::new(
-            "allow-added",
-            Confidence::Medium,
-            "A test-checker opt-out marker was added in this change; suppressing findings you just introduced is suspicious.",
-            1,
-            file_path,
-            "",
-        ));
+    if marker_added {
+        findings.push(allow_added_finding(file_path));
     }
-    Ok((findings, suppressed))
+    suppressed
 }
 
 /// Drop the findings a committed config entry suppresses for `path`; returns how many were dropped.
@@ -969,7 +982,7 @@ fn write_baseline(hook_input: &HookInput, file_path: &str) -> Baseline {
         ) != TestAdmission::Admitted
         || analyzable_language_for_path(file_path).is_none()
         || hook_input.cwd.is_empty()
-        || !has_git_ancestor(&hook_input.cwd)
+        || git_root(std::path::Path::new(&hook_input.cwd)).is_none()
     {
         return Baseline::NotRequested;
     }
@@ -983,20 +996,6 @@ fn baseline_enabled() -> bool {
             "1" | "true" | "yes" | "on"
         )
     })
-}
-
-/// Whether `cwd` is inside a git work tree. Walks up looking for `.git`; no process spawn.
-fn has_git_ancestor(cwd: &str) -> bool {
-    let mut dir = std::path::Path::new(cwd);
-    loop {
-        if dir.join(".git").exists() {
-            return true;
-        }
-        match dir.parent() {
-            Some(parent) => dir = parent,
-            None => return false,
-        }
-    }
 }
 
 /// The result of looking up a `Write`'s committed baseline.

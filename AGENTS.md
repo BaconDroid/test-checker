@@ -53,7 +53,7 @@ A bug regression test must fail on the pre-fix code for the intended reason; an 
 Method source: openclaw test-audit skill.
 
 ## Coverage contract
-`tests/detector.rs` holds the 31-language pipeline coverage table: every language must resolve its
+`tests/detector.rs` holds the 35-language pipeline coverage table: every language must resolve its
 grammar, clean fixtures must produce no findings, and the languages with a test-body query must
 compile that query and capture a body. Only languages with a framework produce body findings;
 `commented-out-test` works everywhere.
