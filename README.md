@@ -213,6 +213,9 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
   A candidate is removed when its `remove` entry in `<git root>/.test-checker.json` covers it, it
   clears the `--min-confidence` floor, **and** the [strip policy](#strip-policy) allows its
   confidence; the message appends a cleanup summary, and exit codes stay `0`/`2`/`1` as below.
+  If the analyzed text contains any guard or checker bypass marker (`comment-guard`,
+  `comment-checker`, `test-guard`, `test-checker` - a `-disable-file` marker or an `allow` marker),
+  the cleanup pass prints the report and summary but removes nothing and leaves the file untouched.
 - `--strip-policy <level>` picks how much the cleanup pass may remove on its own; see
   [strip policy](#strip-policy).
 - `--propose` reports what the cleanup pass would remove and writes nothing, so a reviewer sees the

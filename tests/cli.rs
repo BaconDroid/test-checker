@@ -873,3 +873,49 @@ fn cli_given_strip_keeps_every_pre_existing_blank_separator() -> std::io::Result
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn cli_given_strip_bypass_marker_blocks_removal() -> std::io::Result<()> {
+    // given: one approved duplicate candidate per marker, covering all four guard/checker prefixes
+    let markers = [
+        "// test-guard: allow x",
+        "// test-checker: allow rule -- justification",
+        "// comment-guard: allow x",
+        "// comment-checker: allow style -- justification",
+        "// test-guard-disable-file",
+        "// test-checker-disable-file",
+        "// comment-guard-disable-file",
+        "// comment-checker-disable-file",
+    ];
+    for (index, marker) in markers.iter().enumerate() {
+        let root = prepare_root(&format!("bypass-marker-{index}"))?;
+        let content = format!(
+            "{marker}\ndef test_a():\n    assert add(1, 2) == 3\ndef test_b():\n    assert add(1, 2) == 3\n"
+        );
+        write_test_file(&root, "tests/test_a.py", &content)?;
+        write_remove_config(
+            &root,
+            r#"{"glob":"tests/*.py","rules":["duplicate-test"],"reason":"duplicate of an existing test"}"#,
+        )?;
+        let input = strip_payload(&root, "tests/test_a.py", &content);
+
+        // when
+        let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+
+        // then: the report runs, the candidate is kept, and the file is byte-identical
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "marker {marker}: {stderr}");
+        assert!(
+            stderr.contains("cleanup pass skipped - bypass marker present"),
+            "marker {marker}: {stderr}"
+        );
+        assert!(!stderr.contains("removed:"), "marker {marker}: {stderr}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("tests/test_a.py"))?,
+            content,
+            "marker {marker}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}
