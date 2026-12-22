@@ -779,63 +779,6 @@ fn detect_edit_given_one_deletion_in_a_large_file_stays_high() {
 }
 
 #[test]
-fn detect_given_agent_memo_in_a_fixture_string_is_invisible() {
-    // given: the memo phrase is setup data, not a test name or message
-    let findings = TestDetector::new().detect(
-        "it('sums', () => {\n  const input = \"now we parse twice\";\n  expect(add(1, 2)).toBe(3);\n});\n",
-        "tests/app.test.js",
-        true,
-        true,
-    );
-
-    // then
-    assert!(
-        !findings
-            .iter()
-            .any(|finding| finding.rule == "agent-memo-test"),
-        "findings: {findings:?}"
-    );
-}
-
-#[test]
-fn detect_given_agent_memo_in_a_helper_argument_is_invisible() {
-    // given: the memo phrase is an argument to a helper called from an assertion, not a message
-    let findings = TestDetector::new().detect(
-        "def test_a():\n    assert is_agent_memo_phrase(\"Changed from old to new\")\n",
-        "tests/test_app.py",
-        true,
-        true,
-    );
-
-    // then
-    assert!(
-        !findings
-            .iter()
-            .any(|finding| finding.rule == "agent-memo-test"),
-        "findings: {findings:?}"
-    );
-}
-
-#[test]
-fn detect_given_agent_memo_in_an_assertion_message_reports() {
-    // given: the memo phrase is the assertion's message
-    let findings = TestDetector::new().detect(
-        "def test_sums():\n    assert add(1, 2) == 3, \"now we parse twice\"\n",
-        "tests/test_app.py",
-        true,
-        true,
-    );
-
-    // then
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.rule == "agent-memo-test"),
-        "findings: {findings:?}"
-    );
-}
-
-#[test]
 fn detect_given_case_only_literal_difference_does_not_report_duplicate() {
     // given: two tests whose bodies differ only by a literal's case (a real distinction)
     let detector = TestDetector::new();
@@ -1702,25 +1645,6 @@ fn masked_view_preserves_line_numbers() {
             .count(),
         1,
         "the marker inside the docstring must not surface"
-    );
-}
-
-#[test]
-fn agent_memo_reads_the_original_text() {
-    // given: a memo phrase in a test name (a string literal, masked for line rules)
-    let findings = TestDetector::new().detect(
-        "it('now we parse twice', () => {\n  expect(add(1, 2)).toBe(3);\n});\n",
-        "tests/app.test.js",
-        true,
-        true,
-    );
-
-    // then: the comment/text rule still reads the original string
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.rule == "agent-memo-test"),
-        "findings: {findings:?}"
     );
 }
 

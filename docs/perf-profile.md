@@ -104,7 +104,7 @@ Options, in order of leverage:
    daemon adds lifecycle, security and cross-platform complexity that contradicts the lean goal.
 2. **Behaviour-preserving classification prefilter** for large writes: skip body lines that cannot
    match any rule before running the full catalogue. **Not done** — a safe prefilter would have to
-   encode the triggers of all 33 rules (`src/rules.rs` is ~4.1k lines), far beyond the ~30-line
+   encode the triggers of all 32 rules (`src/rules.rs` is ~4.1k lines), far beyond the ~30-line
    budget set for this option.
 3. **Do not** remove rules, drop the injection query, or shrink query sources: measured savings are
    small and/or change behaviour.

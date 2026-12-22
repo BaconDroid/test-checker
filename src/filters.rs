@@ -15,7 +15,6 @@ const MIN_REASON_CHARS: usize = 12;
 ///
 /// Keep in sync with the catalog in `rules.rs`, `detector.rs`, and `output.rs`.
 pub const KNOWN_RULES: &[&str] = &[
-    "agent-memo-test",
     "allow-added",
     "allow-invalid",
     "assertion-removed",
@@ -737,69 +736,6 @@ pub(crate) fn apply_filters_without_suppression(findings: &[Finding]) -> Vec<Fin
         })
         .cloned()
         .collect()
-}
-
-/// The agent-memo phrase catalog, reused from `comment-checker` and applied to test names and
-/// assertion messages instead of comment text.
-#[must_use]
-pub fn is_agent_memo_phrase(text: &str) -> bool {
-    let text = text.trim();
-    let starts_like_memo = match engine::first_ascii_lowercase_byte(text) {
-        Some(b'a') => engine::starts_with_ignore_ascii_case(text, "after this"),
-        Some(b'b') => engine::starts_with_ignore_ascii_case(text, "before this"),
-        Some(b'c') => {
-            engine::starts_with_word_pair(text, "changed", &["from", "to"])
-                || engine::starts_with_word_pair(text, "change", &["from", "to"])
-                || engine::starts_with_word_pair(text, "converted", &["from", "to"])
-                || engine::starts_with_word_pair(text, "convert", &["from", "to"])
-        }
-        Some(b'h') => engine::starts_with_ignore_ascii_case(text, "here we"),
-        Some(b'i') => engine::starts_with_word_pair(text, "implementation", &["of", "note"]),
-        Some(b'm') => {
-            engine::starts_with_word_pair(text, "modified", &["from", "to"])
-                || engine::starts_with_word_pair(text, "modify", &["from", "to"])
-                || engine::starts_with_word_pair(text, "moved", &["from", "to"])
-                || engine::starts_with_word_pair(text, "move", &["from", "to"])
-                || engine::starts_with_word_pair(text, "migrated", &["from", "to"])
-                || engine::starts_with_word_pair(text, "migrate", &["from", "to"])
-        }
-        Some(b'n') => {
-            engine::starts_with_word_pair(text, "now", &["we", "this", "it"])
-                || engine::starts_with_ignore_ascii_case(text, "note:")
-        }
-        Some(b'p') => engine::starts_with_ignore_ascii_case(text, "previously"),
-        Some(b'r') => {
-            engine::starts_with_word_pair(text, "renamed", &["from", "to"])
-                || engine::starts_with_word_pair(text, "rename", &["from", "to"])
-        }
-        Some(b's') => {
-            engine::starts_with_word_pair(text, "switched", &["from", "to"])
-                || engine::starts_with_word_pair(text, "switch", &["from", "to"])
-        }
-        Some(b't') => engine::starts_with_word_pair(
-            text,
-            "this",
-            &[
-                "implements",
-                "implement",
-                "adds",
-                "add",
-                "removes",
-                "remove",
-                "changes",
-                "change",
-                "fixes",
-                "fix",
-            ],
-        ),
-        Some(b'u') => {
-            engine::starts_with_word_pair(text, "updated", &["from", "to"])
-                || engine::starts_with_word_pair(text, "update", &["from", "to"])
-        }
-        Some(b'w') => engine::starts_with_word_pair(text, "was", &["changed"]),
-        _ => false,
-    };
-    starts_like_memo || engine::has_ascii_arrow(text)
 }
 
 #[cfg(test)]

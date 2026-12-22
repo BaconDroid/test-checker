@@ -6,7 +6,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tree_sitter::{ParseOptions, ParseState, Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::engine;
-use crate::filters::is_agent_memo_phrase;
 use crate::language::{
     analyzable_language_for_path, is_test_callee, is_test_function_name, string_node_kinds,
     string_query_source, test_query,
@@ -132,8 +131,6 @@ struct Body {
     start_row: usize,
     end_row: usize,
     name: Option<String>,
-    /// The row of the captured test name, used to scope `agent-memo-test` to test-level text.
-    name_row: Option<usize>,
     /// The enclosing class/module path, so duplicate bodies in different scopes do not collide.
     scope: Option<String>,
     /// The fragment contains this complete test node (no parse error inside it); whole-test rules
@@ -611,38 +608,6 @@ fn analyze_removals(input: RemovalInput<'_>) -> RemovalAnalysis {
     }
 }
 
-/// The lines `agent-memo-test` may read: the test's name and its assertion message.
-///
-/// Fixture text in setup lines or passed to a helper inside an assertion (a raw string, a
-/// `is_agent_memo_phrase("...")` argument) is not a test-level message and must not be reported.
-fn agent_memo_lines(body: &Body, content: &str, language: &str) -> HashSet<usize> {
-    let mut allowed = HashSet::new();
-    if let Some(name) = body
-        .name
-        .as_deref()
-        .filter(|name| is_agent_memo_phrase(name))
-    {
-        let _ = name;
-        if let Some(row) = body.name_row {
-            allowed.insert(row + 1);
-        }
-    }
-    for line in body_added_lines(content, body, language) {
-        if let Some(message) = rules::assertion_message_literal(line.text)
-            && is_agent_memo_phrase(&message)
-        {
-            allowed.insert(line.line_number);
-        }
-    }
-    allowed
-}
-
-fn retain_scoped_agent_memo(findings: &mut Vec<Finding>, allowed: &HashSet<usize>) {
-    findings.retain(|finding| {
-        finding.rule != "agent-memo-test" || allowed.contains(&finding.line_number)
-    });
-}
-
 /// Demote removal findings in a broad refactor.
 ///
 /// The hook's default gate is `--min-confidence medium` (`parse_min_confidence`, overridable with `TEST_CHECKER_MIN_CONFIDENCE`), so a Medium
@@ -996,19 +961,15 @@ fn capture_bodies(
     while let Some(query_match) = matches.get() {
         let mut test_node: Option<tree_sitter::Node> = None;
         let mut name: Option<String> = None;
-        let mut name_row: Option<usize> = None;
         let mut callee: Option<String> = None;
-        let mut callee_row: Option<usize> = None;
         for capture in query_match.captures {
             match capture_names.get(capture.index as usize).copied() {
                 Some("test") => test_node = Some(capture.node),
                 Some("test.name") => {
                     name = capture.node.utf8_text(source).ok().map(str::to_owned);
-                    name_row = Some(capture.node.start_position().row);
                 }
                 Some("test.callee") => {
                     callee = capture.node.utf8_text(source).ok().map(str::to_owned);
-                    callee_row = Some(capture.node.start_position().row);
                 }
                 _ => {}
             }
@@ -1026,12 +987,7 @@ fn capture_bodies(
                     end_byte,
                     start_row,
                     end_row,
-                    name: name
-                        .or_else(|| literal_name.as_ref().map(|(name, _)| name.clone()))
-                        .or(callee),
-                    name_row: name_row
-                        .or_else(|| literal_name.as_ref().map(|(_, row)| *row))
-                        .or(callee_row),
+                    name: name.or(literal_name).or(callee),
                     scope: body_scope(&runtime.name, node, source),
                     reliable: !node.has_error(),
                 });
@@ -1081,7 +1037,7 @@ fn scope_component(language: &str, node: tree_sitter::Node, source: &[u8]) -> Op
                     callee,
                     "describe" | "xdescribe" | "fdescribe" | "context" | "suite"
                 )
-                .then(|| literal_test_name(node, source).map(|(name, _)| name))
+                .then(|| literal_test_name(node, source))
                 .flatten()
             }
             _ => None,
@@ -1183,16 +1139,13 @@ fn node_name(node: tree_sitter::Node, source: &[u8]) -> Option<String> {
 /// Call-shaped test queries capture the callee (`it`, `test`, `describe`) but not the literal name,
 /// so without this every such body would be named `it` and a rename could never be distinguished
 /// from an unrelated test.
-fn literal_test_name(node: tree_sitter::Node, source: &[u8]) -> Option<(String, usize)> {
+fn literal_test_name(node: tree_sitter::Node, source: &[u8]) -> Option<String> {
     let arguments = node.child_by_field_name("arguments")?;
     let mut cursor = arguments.walk();
     for child in arguments.children(&mut cursor) {
         if matches!(child.kind(), "string" | "template_string") {
             let text = child.utf8_text(source).ok()?;
-            return Some((
-                text.trim_matches(['"', '\'', '`']).to_owned(),
-                child.start_position().row,
-            ));
+            return Some(text.trim_matches(['"', '\'', '`']).to_owned());
         }
     }
     None
@@ -1352,10 +1305,7 @@ fn analyze_new_bodies(
     for body in bodies {
         let lines = body_added_lines(view, body, language);
         let original_lines = body_added_lines(content, body, language);
-        let allowed_memo_lines = agent_memo_lines(body, content, language);
-        let mut body_findings = classify_lines(file_path, &lines, &original_lines);
-        retain_scoped_agent_memo(&mut body_findings, &allowed_memo_lines);
-        findings.extend(body_findings);
+        findings.extend(classify_lines(file_path, &lines, &original_lines));
         findings.extend(rules::classify_test_body_with_original(
             file_path,
             body.start_row + 1,
@@ -1431,10 +1381,8 @@ fn analyze_edited_bodies(
             .collect();
         let is_touched = !touched.is_empty();
         if is_touched {
-            let allowed_memo_lines = agent_memo_lines(body, content, language);
             let mut touched_findings =
                 classify_diff_lines(file_path, &touched, &touched_original, &diff, &full);
-            retain_scoped_agent_memo(&mut touched_findings, &allowed_memo_lines);
             // A line that already existed verbatim in the old fragment is pre-existing code, even
             // if the line LCS marked it as added (a move/reorder in a rewrite).
             let old_trimmed: HashSet<&str> = old_content.lines().map(str::trim).collect();

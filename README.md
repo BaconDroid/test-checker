@@ -198,7 +198,7 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
   `reason` is a short stable phrase derived from `rule`.
 
 - `--prompt <text>` replaces the default message; `{{findings}}` is substituted with the XML. Without
-  the placeholder the custom text replaces the whole message, including the agent-memo banner.
+  the placeholder the custom text replaces the whole message.
 - `--min-confidence <low|medium|high>` (default `medium`) drops lower-confidence findings, so the
   hook only exits `2` for findings at or above that level. An unrecognised value silently falls back
   to `medium`. When no valid `--min-confidence` is given, the gate reads `TEST_CHECKER_MIN_CONFIDENCE`
@@ -284,7 +284,7 @@ that the compiled host grammar exposes (for example, a `<script>` block in HTML)
 `tautological-assertion`, `constant-assertion`, `weakened-assertion`, `swallowed-error`,
 `incomplete-assertion`, `unawaited-assertion`, `broad-exception`, `mock-of-sut`, `over-mocking`,
 `duplicate-test`, `expected-copied-from-actual`, `snapshot-regenerated`, `tolerance-broadened`,
-`conditional-assertion`, `retry-added`, `agent-memo-test`, `allow-added`, `allow-invalid`,
+`conditional-assertion`, `retry-added`, `allow-added`, `allow-invalid`,
 `config-edited`, `gate-weakened`, `commented-out-test`, `source-grep-test`, `test-volume`,
 `harness-edited`, `near-duplicate-test`, `echo-test`, `mirror-implementation-test`.
 
@@ -302,7 +302,7 @@ literals, docstrings, template strings, raw strings and heredocs is replaced by 
 newlines and byte offsets so line numbers do not move. A `@pytest.mark.skip` or `.only` that appears
 only inside a string is therefore data, not a disabled or focused test. The per-language string node
 kinds live in one table (`src/language.rs`), with a fixture per language. Comment-based rules
-(`commented-out-test`, `agent-memo-test`) keep reading the original text; the rules that read literal
+(`commented-out-test`) keep reading the original text; the rules that read literal
 targets (`source-grep-test`, `mock-of-sut`) locate the call in the view and resolve the file or module
 literal from the original line. Diff rules compare an edit's old and new content.
 
@@ -375,10 +375,6 @@ as an `Edit`.
 - `scripts/doctor.sh` lists old bare `test-checker: allow` markers that no longer suppress.
 - From a source checkout, `npm run doctor --prefix npm/test-checker` runs the same audit.
 
-`agent-memo-test` findings are additionally summarised under a dedicated banner, pointing at the test
-name/assertion message that describes a change instead of the behavior. `--prompt` replaces that
-banner as well.
-
 ## Strip policy
 
 `--strip-policy` decides which confidence tiers the cleanup pass may remove on its own, in both
@@ -408,8 +404,8 @@ run rather than after it.
 - **Harness edits always report.** On a sensitive harness path, an added non-blank line yields
   `harness-edited` at `medium`, so routine CI/workflow edits block until the agent justifies them.
 - **Rules are textual.** Body line rules run on comment-stripped lines against the masked view
-  (string literals blanked - see above), but comment-based rules (`commented-out-test`,
-  `agent-memo-test`) read the original text, harness-file lines are matched raw (no parser runs
+  (string literals blanked - see above), but comment-based rules (`commented-out-test`) read the
+  original text, harness-file lines are matched raw (no parser runs
   there), and a language with no body query is never masked because no body rule can fire in it.
   Separately, several markers are substrings: a test name or message containing a marker-like
   phrase can be flagged.
