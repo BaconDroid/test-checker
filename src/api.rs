@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::detector::{DetectError, DetectResult, TestDetector, TestSpan, comment_ranges};
+use crate::detector::{DetectError, DetectResult, Detection, TestDetector, TestSpan};
 use crate::engine::{self, null_default};
 use crate::filters::{
     CONFIG_FILE_NAME, SuppressionConfig, SuppressionIndex, apply_filters_without_suppression,
@@ -457,7 +457,7 @@ fn evaluate_strip(
         if content.len() > MAX_CONTENT_BYTES {
             return skip("File too large");
         }
-        let (findings, suppressed) = match analyze_whole_file(
+        let (findings, suppressed, spans) = match analyze_whole_file(
             content,
             file_path,
             &match_path,
@@ -474,9 +474,8 @@ fn evaluate_strip(
             suppressed,
             Some(content),
             target,
-            file_path,
+            &spans,
             &match_path,
-            detector,
             suppression_config,
             custom_prompt,
             min_confidence,
@@ -515,9 +514,8 @@ fn evaluate_strip(
         suppressed,
         None,
         None,
+        &[],
         file_path,
-        file_path,
-        detector,
         suppression_config,
         custom_prompt,
         min_confidence,
@@ -536,9 +534,13 @@ fn analyze_whole_file(
     suppression_config: &SuppressionConfig,
     include_commented_out_tests: bool,
     include_body_tests: bool,
-) -> Result<(Vec<Finding>, usize), HookOutcome> {
-    let mut findings = detector
-        .detect_checked(
+) -> Result<(Vec<Finding>, usize, Vec<TestSpan>), HookOutcome> {
+    let Detection {
+        mut findings,
+        comment_ranges,
+        test_spans,
+    } = detector
+        .detect_checked_with_spans(
             content,
             file_path,
             include_commented_out_tests,
@@ -546,8 +548,7 @@ fn analyze_whole_file(
         )
         .map_err(detect_failure)?;
     let added: HashSet<usize> = (0..content.lines().count()).collect();
-    let ranges = comment_ranges(content, file_path);
-    let index = SuppressionIndex::from_content(content, &added, &ranges);
+    let index = SuppressionIndex::from_content(content, &added, &comment_ranges);
     findings.retain(|finding| !index.is_suppressed(finding));
     let invalid_markers = index.invalid_findings(file_path);
     let suppressed = finalize_change_findings(
@@ -558,7 +559,7 @@ fn analyze_whole_file(
         file_path,
         index.added_marker(),
     );
-    Ok((findings, suppressed))
+    Ok((findings, suppressed, test_spans))
 }
 
 fn allow_added_finding(file_path: &str) -> Finding {
@@ -608,9 +609,8 @@ fn strip_report(
     suppressed: usize,
     content: Option<&str>,
     target: Option<&Path>,
-    file_path: &str,
+    spans: &[TestSpan],
     match_path: &str,
-    detector: &TestDetector,
     suppression_config: &SuppressionConfig,
     custom_prompt: &str,
     min_confidence: Confidence,
@@ -625,16 +625,6 @@ fn strip_report(
                 && passes_confidence_floor(finding.confidence, min_confidence)
         })
         .collect();
-    let mut spans = Vec::new();
-    let mut span_error = None;
-    if let Some(content) = content
-        && !candidates.is_empty()
-    {
-        match detector.test_spans(content, file_path) {
-            Ok(found) => spans = found,
-            Err(error) => span_error = Some(error.to_string()),
-        }
-    }
 
     let mut removable_spans = Vec::new();
     let mut removed = Vec::new();
@@ -645,7 +635,7 @@ fn strip_report(
         let approved = !blocked
             && suppression_config.removable(match_path, &candidate.rule)
             && policy.allows(candidate.confidence);
-        let span = enclosing_span(&spans, candidate.line_number);
+        let span = enclosing_span(spans, candidate.line_number);
         let name = span
             .and_then(|span| span.name.clone())
             .unwrap_or_else(|| candidate.text.trim().to_owned());
@@ -655,9 +645,8 @@ fn strip_report(
                 continue;
             }
             let Some(span) = span else {
-                let reason = span_error.as_deref().unwrap_or("no enclosing test block");
                 return HookOutcome::Failed(format!(
-                    "cleanup pass could not locate the {} finding at line {} ({reason}); nothing was changed",
+                    "cleanup pass could not locate the {} finding at line {} (no enclosing test block); nothing was changed",
                     candidate.rule, candidate.line_number
                 ));
             };
@@ -1083,7 +1072,7 @@ fn analyze_change(
                     findings = rules::diff_findings(old_string, "", file_path);
                 }
             } else {
-                findings = detect_findings(detector.detect_edit_checked(
+                let mut detected = detect_findings(detector.detect_edit_checked(
                     old_string,
                     new_string,
                     file_path,
@@ -1093,9 +1082,12 @@ fn analyze_change(
                 let index = SuppressionIndex::from_content(
                     new_string,
                     &engine::added_lines(old_string, new_string),
-                    &comment_ranges(new_string, file_path),
+                    &detected.comment_ranges,
                 );
-                findings.retain(|finding| !index.is_suppressed(finding));
+                detected
+                    .findings
+                    .retain(|finding| !index.is_suppressed(finding));
+                findings = detected.findings;
                 invalid_markers = index.invalid_findings(file_path);
                 marker_added = index.added_marker();
             }
@@ -1121,10 +1113,12 @@ fn analyze_change(
                 let index = SuppressionIndex::from_content(
                     &edit.new_string,
                     &engine::added_lines(&edit.old_string, &edit.new_string),
-                    &comment_ranges(&edit.new_string, file_path),
+                    &detected.comment_ranges,
                 );
-                detected.retain(|finding| !index.is_suppressed(finding));
-                findings.extend(detected);
+                detected
+                    .findings
+                    .retain(|finding| !index.is_suppressed(finding));
+                findings.extend(detected.findings);
                 invalid_markers.extend(index.invalid_findings(file_path));
                 marker_added |= index.added_marker();
             }
@@ -1135,7 +1129,7 @@ fn analyze_change(
                 return Err(skip("No content to check"));
             }
             // Only a test file in a supported language has diff rules to compare with HEAD.
-            findings = match write_baseline(hook_input, file_path) {
+            let mut detected = match write_baseline(hook_input, file_path) {
                 Baseline::Head(head) => detect_findings(detector.detect_edit_checked(
                     &head,
                     content,
@@ -1160,12 +1154,11 @@ fn analyze_change(
                 ))?,
             };
             let added: HashSet<usize> = (0..content.lines().count()).collect();
-            let index = SuppressionIndex::from_content(
-                content,
-                &added,
-                &comment_ranges(content, file_path),
-            );
-            findings.retain(|finding| !index.is_suppressed(finding));
+            let index = SuppressionIndex::from_content(content, &added, &detected.comment_ranges);
+            detected
+                .findings
+                .retain(|finding| !index.is_suppressed(finding));
+            findings = detected.findings;
             invalid_markers = index.invalid_findings(file_path);
             marker_added = index.added_marker();
         }
@@ -1180,11 +1173,8 @@ fn analyze_change(
 
 /// Map a detector failure onto a hook outcome: a parse-budget abort is a visible skip, and any
 /// other detector failure is an internal failure (exit 1), never a clean pass.
-fn detect_findings(detection: DetectResult) -> Result<Vec<Finding>, HookOutcome> {
-    detection.map_err(|error| match error {
-        DetectError::BudgetExceeded => skip("Parse budget exceeded"),
-        DetectError::Internal(reason) => HookOutcome::Failed(reason),
-    })
+fn detect_findings(detection: DetectResult) -> Result<Detection, HookOutcome> {
+    detection.map_err(detect_failure)
 }
 
 fn withheld_line(gated: usize, suppressed: usize, min_confidence: Confidence) -> Option<String> {
@@ -1367,7 +1357,7 @@ pub fn detect_findings_json(
         include_commented_out_tests,
         include_body_tests,
     ) {
-        Ok(findings) => findings,
+        Ok(detection) => detection.findings,
         Err(error) => {
             return engine::result_json(&HookOutcome::Failed(error.to_string()).into_result());
         }
