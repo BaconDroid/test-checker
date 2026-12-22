@@ -448,26 +448,20 @@ impl SuppressionConfig {
         // Stat before reading: only an actual file at the repository root is opened.
         if !path.is_file() {
             return Self {
-                entries: Vec::new(),
-                remove_entries: Vec::new(),
-                invalid: Vec::new(),
                 cwd: Some(root),
+                ..Self::default()
             };
         }
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return Self {
-                entries: Vec::new(),
-                remove_entries: Vec::new(),
-                invalid: Vec::new(),
                 cwd: Some(root),
+                ..Self::default()
             };
         };
         let Ok(config) = serde_json::from_str::<ConfigFile>(&raw) else {
             return Self {
-                entries: Vec::new(),
-                remove_entries: Vec::new(),
-                invalid: Vec::new(),
                 cwd: Some(root),
+                ..Self::default()
             };
         };
         let mut invalid = Vec::new();
@@ -538,7 +532,7 @@ fn matches_entry(entries: &[ConfigAllow], cwd: Option<&str>, file_path: &str, ru
 /// The first ancestor of `start` (inclusive) that contains a `.git` entry.
 ///
 /// This only stats candidate paths; it never reads a config from a non-root directory.
-fn git_root(start: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn git_root(start: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut dir = start;
     loop {
         if dir.join(".git").exists() {
