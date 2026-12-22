@@ -204,8 +204,9 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
   that level and a below-floor finding is neither removed nor listed as kept. An unrecognised value silently falls back
   to `medium`. When no valid `--min-confidence` is given, the gate reads `TEST_CHECKER_MIN_CONFIDENCE`
   (`low`, `medium` or `high`; absent, empty or unknown means `medium`), so a CI job can run `low`
-  without changing the command line. When the gate (or a `.test-checker.json` `allow` entry) removes every finding, the
-  hook still exits `0` but prints `[test-checker] Withheld: ...` instead of the clean success line.
+  without changing the command line. When the gate (or a `.test-checker.json` `allow` entry) removes
+  findings, the hook prints a `[test-checker] Withheld: ...` line - appended to the reported findings
+  on exit `2`, or instead of the clean success line on exit `0` when nothing remains.
 - `--version` prints `test-checker <version>` and exits `0`.
 - `--strip` runs the cleanup pass. It resolves `tool_input.file_path`/`filePath` against the payload
   `cwd` (the process cwd when absent). If the file exists, the whole file on disk is analyzed - the

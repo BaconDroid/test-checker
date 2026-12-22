@@ -454,42 +454,33 @@ impl SuppressionConfig {
         };
         let root = root.to_string_lossy().into_owned();
         let path = std::path::Path::new(&root).join(CONFIG_FILE_NAME);
+        let mut config = Self {
+            cwd: Some(root),
+            ..Self::default()
+        };
         // Stat before reading: only an actual file at the repository root is opened.
         if !path.is_file() {
-            return Self {
-                cwd: Some(root),
-                ..Self::default()
-            };
+            return config;
         }
         let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self {
-                cwd: Some(root),
-                ..Self::default()
-            };
+            return config;
         };
-        let Ok(config) = serde_json::from_str::<ConfigFile>(&raw) else {
-            return Self {
-                cwd: Some(root),
-                ..Self::default()
-            };
+        let Ok(parsed) = serde_json::from_str::<ConfigFile>(&raw) else {
+            return config;
         };
         let mut invalid = Vec::new();
-        let entries = config
+        config.entries = parsed
             .allow
             .iter()
             .filter_map(|entry| valid_config_entry(entry, &mut invalid))
             .collect();
-        let remove_entries = config
+        config.remove_entries = parsed
             .remove
             .iter()
             .filter_map(valid_remove_entry)
             .collect();
-        Self {
-            entries,
-            remove_entries,
-            invalid,
-            cwd: Some(root),
-        }
+        config.invalid = invalid;
+        config
     }
 
     /// Whether a matching committed entry suppresses `rule` for `file_path`.

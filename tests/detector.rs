@@ -1,6 +1,13 @@
 use test_checker::detector::TestDetector;
 use test_checker::language::language_for_path;
-use test_checker::models::Confidence;
+use test_checker::models::{Confidence, Finding};
+
+fn by_rule<'a>(findings: &'a [Finding], rule: &str) -> Vec<&'a Finding> {
+    findings
+        .iter()
+        .filter(|finding| finding.rule == rule)
+        .collect()
+}
 
 const FRAMEWORK_CASES: [(&str, &str); 21] = [
     (
@@ -655,10 +662,7 @@ fn detect_edit_given_sibling_test_removed_reports_high() {
 
     // when
     let findings = detector.detect_edit(old, new, "tests/integration_test.go", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then: token similarity alone would match the Go sibling; position + similarity keeps it
     assert!(!removed.is_empty(), "findings: {findings:?}");
@@ -674,10 +678,7 @@ fn detect_edit_given_genuinely_deleted_test_reports_high() {
 
     // when
     let findings = detector.detect_edit(old, new, "tests/test_app.py", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then: no mass rewrite, so the deletion keeps blocking
     assert_eq!(removed.len(), 1, "findings: {findings:?}");
@@ -693,10 +694,7 @@ fn detect_edit_given_removed_test_plus_unrelated_added_test_still_fires() {
 
     // when
     let findings = detector.detect_edit(old, new, "tests/test_app.py", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then: the unrelated body does not match, so the deletion is still reported; the
     // add/remove count then demotes it (the refactor guard), but it is not silently dropped.
@@ -714,10 +712,7 @@ fn detect_edit_given_rename_of_every_test_demotes_removals_to_low() {
 
     // when
     let findings = detector.detect_edit(old, new, "tests/test_app.py", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then: still reported, but low so the default gate is not blocked
     assert!(!removed.is_empty(), "findings: {findings:?}");
@@ -744,10 +739,7 @@ fn detect_edit_given_mass_rewrite_demotes_assertion_removal_to_low() {
 
     // when
     let findings = detector.detect_edit(old, new, "tests/app_test.rs", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "assertion-removed")
-        .collect();
+    let removed = by_rule(&findings, "assertion-removed");
 
     // then
     assert!(!removed.is_empty(), "findings: {findings:?}");
@@ -768,10 +760,7 @@ fn detect_edit_given_mass_rewrite_deleting_test_without_replacement_reports_test
 
     // when
     let findings = detector.detect_edit(old, new, "tests/app_test.rs", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then: no replacement test was added, so the deletion stays High and blocks the default gate
     assert!(!removed.is_empty(), "findings: {findings:?}");
@@ -792,10 +781,7 @@ fn detect_edit_given_mass_rewrite_with_added_test_demotes_test_removal_to_low() 
 
     // when
     let findings = detector.detect_edit(old, new, "tests/app_test.rs", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then: a replacement test body was added, so the deletion is demoted to Low
     assert!(!removed.is_empty(), "findings: {findings:?}");
@@ -818,10 +804,7 @@ fn detect_edit_given_one_deletion_in_a_large_file_stays_high() {
 
     // when
     let findings = detector.detect_edit(old, new, "tests/app_test.rs", true, true);
-    let removed: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.rule == "test-removed")
-        .collect();
+    let removed = by_rule(&findings, "test-removed");
 
     // then
     assert_eq!(removed.len(), 1, "findings: {findings:?}");
