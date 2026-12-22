@@ -13,7 +13,12 @@ centres, and a proposal. No rule or query was changed to produce it.
 - `perf` is not usable on this box (`/proc/sys/kernel/perf_event_paranoid` = 2), so stage costs are
   **derived by differencing scenarios** (clearly labelled below) and corroborated by an in-process
   cold-vs-warm probe.
-- The box is not isolated; best-of-3 plus an interleaved re-measurement window agreed within ±5 %.
+- The box is not isolated; best-of-3 plus an interleaved re-measurement window agreed within +-5 %.
+
+> Provenance caveat: these figures were recorded before P2-7 (detection parse reuse) landed.
+> P2-7 removed a redundant tree-sitter parse per check after the measurements, so current
+> timings are expected to be lower; these absolute numbers are historical and were not
+> re-measured for this note.
 
 ## Scenarios (p50 / p95 ms, startup included)
 
@@ -82,7 +87,7 @@ the html `<script>` injection finding).
 ## The "generic capture" premise is moot
 
 The code already compiles **one generic test query per language** and classifies candidates in Rust
-(`src/language.rs:16-54`, compiled in `runtime_by_name`, candidate classification in
+(`src/language.rs:20-63`, compiled in `runtime_by_name`, candidate classification in
 `is_body_candidate`).
 The remaining cost is the intrinsic grammar-bound `Query::new` cost, so restructuring the query
 sources cannot recover it. The plan's *diagnosis* (query compilation dominates) is correct; its
@@ -104,7 +109,7 @@ Options, in order of leverage:
    daemon adds lifecycle, security and cross-platform complexity that contradicts the lean goal.
 2. **Behaviour-preserving classification prefilter** for large writes: skip body lines that cannot
    match any rule before running the full catalogue. **Not done** — a safe prefilter would have to
-   encode the triggers of all 32 rules (`src/rules.rs` is ~4.1k lines), far beyond the ~30-line
+   encode the triggers of all 32 rules (`src/rules.rs` is ~4.3k lines), far beyond the ~30-line
    budget set for this option.
 3. **Do not** remove rules, drop the injection query, or shrink query sources: measured savings are
    small and/or change behaviour.
@@ -114,7 +119,7 @@ process-start tuning (≤ 2.2 ms at best).
 
 ## Test coverage relevant to a refactor
 
-- **Rule × language matrix: exists** — `tests/detector.rs:455,477,499` over `FRAMEWORK_CASES` (21)
+- **Rule * language matrix: exists** - `tests/detector.rs:471,493,515` over `FRAMEWORK_CASES` (21)
   + `NON_FRAMEWORK_CASES` (14) = 35 cases = all enabled languages.
 - **Findings snapshot (identical before/after): does NOT exist.** The closest guarantees are
   `eval/corpus.json` (per-rule recall floor) and `parity/vectors.json` (exact message/exit contract).

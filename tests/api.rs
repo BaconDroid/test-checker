@@ -6,6 +6,18 @@ use test_checker::api::{
 };
 use test_checker::engine::Options;
 
+fn detect_json(
+    content: &str,
+    file_path: &str,
+    hint: Option<bool>,
+    commented: bool,
+    body: bool,
+) -> serde_json::Result<Value> {
+    serde_json::from_str(&detect_findings_json(
+        content, file_path, hint, commented, body,
+    ))
+}
+
 #[test]
 fn check_hook_input_given_brand_new_loose_assertion_write_returns_pass() {
     // given: a new test whose only assertion is a loose matcher; on Write there is no baseline,
@@ -171,13 +183,7 @@ fn detect_findings_json_given_python_weakening_returns_finding_payload() -> serd
     let content = "def test_sums():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "tests/test_app.py",
-        None,
-        true,
-        true,
-    ))?;
+    let json = detect_json(content, "tests/test_app.py", None, true, true)?;
 
     // then
     let findings = json.as_array().cloned().unwrap_or_default();
@@ -196,13 +202,7 @@ fn detect_findings_json_given_production_path_with_inline_test_returns_findings(
     let content = "def add(a, b):\n    return a + b\n\n\ndef test_sums():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "src/app.py",
-        None,
-        true,
-        true,
-    ))?;
+    let json = detect_json(content, "src/app.py", None, true, true)?;
 
     // then: the same admission rule as the hook analyzes it
     let findings = json.as_array().cloned().unwrap_or_default();
@@ -221,13 +221,7 @@ fn detect_findings_json_given_non_test_path_without_a_test_body_returns_empty_ar
     let content = "def add(a, b):\n    return a + b\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "src/app.py",
-        None,
-        true,
-        true,
-    ))?;
+    let json = detect_json(content, "src/app.py", None, true, true)?;
 
     // then
     assert_eq!(json.as_array().map(Vec::len), Some(0));
@@ -240,13 +234,7 @@ fn detect_findings_json_given_hint_false_returns_empty_array() -> serde_json::Re
     let content = "def test_sums():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "tests/test_app.py",
-        Some(false),
-        true,
-        true,
-    ))?;
+    let json = detect_json(content, "tests/test_app.py", Some(false), true, true)?;
 
     // then: the hint wins over the path, as it does in the hook gate
     assert_eq!(json.as_array().map(Vec::len), Some(0));
@@ -259,13 +247,7 @@ fn detect_findings_json_given_hint_true_checks_nonstandard_path() -> serde_json:
     let content = "def test_sums():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "src/app.py",
-        Some(true),
-        true,
-        true,
-    ))?;
+    let json = detect_json(content, "src/app.py", Some(true), true, true)?;
 
     // then
     let findings = json.as_array().cloned().unwrap_or_default();
@@ -283,13 +265,7 @@ fn detect_findings_json_given_unshipped_language_returns_empty_array() -> serde_
     let content = "# hi\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "docs/test-notes.md",
-        None,
-        true,
-        true,
-    ))?;
+    let json = detect_json(content, "docs/test-notes.md", None, true, true)?;
 
     // then: the detector's own entry path treats it as non-code instead of a failure payload
     assert_eq!(json.as_array().map(Vec::len), Some(0));
@@ -302,13 +278,7 @@ fn detect_findings_json_given_body_tests_disabled_returns_empty_array() -> serde
     let content = "def test_sums():\n    @pytest.mark.skip\n    assert add(1, 2) == 3\n";
 
     // when
-    let json: Value = serde_json::from_str(&detect_findings_json(
-        content,
-        "tests/test_app.py",
-        None,
-        true,
-        false,
-    ))?;
+    let json = detect_json(content, "tests/test_app.py", None, true, false)?;
 
     // then
     assert_eq!(json.as_array().map(Vec::len), Some(0));

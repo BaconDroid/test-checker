@@ -63,6 +63,18 @@ fn strip_payload(root: &Path, file_path: &str, content: &str) -> String {
     .to_string()
 }
 
+fn prepare_strip_case(
+    name: &str,
+    content: &str,
+    entries: &str,
+) -> std::io::Result<(std::path::PathBuf, String)> {
+    let root = prepare_root(name)?;
+    write_test_file(&root, "tests/test_a.py", content)?;
+    write_remove_config(&root, entries)?;
+    let input = strip_payload(&root, "tests/test_a.py", content);
+    Ok((root, input))
+}
+
 #[test]
 fn cli_given_clean_test_exits_zero() -> std::io::Result<()> {
     // given
@@ -642,14 +654,12 @@ fn cleanup_candidates_never_modifies_a_file() -> Result<(), Box<dyn std::error::
 #[test]
 fn cli_given_strip_policy_balanced_keeps_low_confidence_candidates() -> std::io::Result<()> {
     // given: a test whose only finding is low confidence (source-grep-test), approved for removal
-    let root = prepare_root("policy-balanced")?;
     let content = "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    # only a comment differs\n    assert add(1, 2) == 3\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (root, input) = prepare_strip_case(
+        "policy-balanced",
+        content,
         r#"{"glob":"tests/*.py","rules":["near-duplicate-test"],"reason":"near duplicate differs only by a comment"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
     let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
@@ -671,14 +681,12 @@ fn cli_given_strip_policy_balanced_keeps_low_confidence_candidates() -> std::io:
 #[test]
 fn cli_given_strip_policy_aggressive_removes_low_confidence_candidates() -> std::io::Result<()> {
     // given: the same approved low-confidence candidate
-    let root = prepare_root("policy-aggressive")?;
     let content = "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    # only a comment differs\n    assert add(1, 2) == 3\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (root, input) = prepare_strip_case(
+        "policy-aggressive",
+        content,
         r#"{"glob":"tests/*.py","rules":["near-duplicate-test"],"reason":"near duplicate differs only by a comment"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
     let output = run_checker(
@@ -705,14 +713,12 @@ fn cli_given_strip_policy_aggressive_removes_low_confidence_candidates() -> std:
 #[test]
 fn cli_given_strip_default_medium_floor_ignores_low_confidence_candidate() -> std::io::Result<()> {
     // given: an approved low-confidence candidate (near-duplicate-test)
-    let root = prepare_root("policy-floor")?;
     let content = "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    # only a comment differs\n    assert add(1, 2) == 3\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (root, input) = prepare_strip_case(
+        "policy-floor",
+        content,
         r#"{"glob":"tests/*.py","rules":["near-duplicate-test"],"reason":"near duplicate differs only by a comment"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when: the default medium floor excludes it even under aggressive policy
     let output = run_checker(&input, &["--strip", "--strip-policy", "aggressive"])?;
@@ -768,14 +774,12 @@ fn cli_given_strip_default_medium_floor_ignores_low_confidence_candidate() -> st
 #[test]
 fn cli_given_strip_propose_reports_without_writing() -> std::io::Result<()> {
     // given: an approved high-confidence candidate (tautological assertion)
-    let root = prepare_root("policy-propose")?;
     let content = "def test_a():\n    assert value == value\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (root, input) = prepare_strip_case(
+        "policy-propose",
+        content,
         r#"{"glob":"tests/*.py","rules":["tautological-assertion"],"reason":"assertion compares the same value twice"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
     let output = run_checker(&input, &["--strip", "--propose"])?;
@@ -799,14 +803,12 @@ fn cli_given_strip_propose_reports_without_writing() -> std::io::Result<()> {
 #[test]
 fn cli_given_remove_entry_with_the_rules_alias_still_approves() -> std::io::Result<()> {
     // given: the pre-unification `rules` field name instead of the canonical `reasons`
-    let root = prepare_root("alias-rules")?;
     let content = "def test_a():\n    assert value == value\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (_, input) = prepare_strip_case(
+        "alias-rules",
+        content,
         r#"{"glob":"tests/*.py","rules":["tautological-assertion"],"reason":"assertion compares the same value twice"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
     let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
@@ -823,15 +825,13 @@ fn cli_given_remove_entry_with_the_rules_alias_still_approves() -> std::io::Resu
 #[test]
 fn cli_given_strip_keeps_a_pre_existing_blank_separator() -> std::io::Result<()> {
     // given: one blank line already separates the two tests
-    let root = prepare_root("kept-blank")?;
     let content =
         "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    assert add(1, 2) == 3\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (root, input) = prepare_strip_case(
+        "kept-blank",
+        content,
         r#"{"glob":"tests/*.py","rules":["duplicate-test"],"reason":"duplicate of an existing test"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
     let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
@@ -850,15 +850,13 @@ fn cli_given_strip_keeps_a_pre_existing_blank_separator() -> std::io::Result<()>
 #[test]
 fn cli_given_strip_keeps_every_pre_existing_blank_separator() -> std::io::Result<()> {
     // given: two blank lines already separate the two tests
-    let root = prepare_root("kept-blanks")?;
     let content =
         "def test_a():\n    assert add(1, 2) == 3\n\n\ndef test_b():\n    assert add(1, 2) == 3\n";
-    write_test_file(&root, "tests/test_a.py", content)?;
-    write_remove_config(
-        &root,
+    let (root, input) = prepare_strip_case(
+        "kept-blanks",
+        content,
         r#"{"glob":"tests/*.py","rules":["duplicate-test"],"reason":"duplicate of an existing test"}"#,
     )?;
-    let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
     let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
@@ -888,16 +886,14 @@ fn cli_given_strip_bypass_marker_blocks_removal() -> std::io::Result<()> {
         "// comment-checker-disable-file",
     ];
     for (index, marker) in markers.iter().enumerate() {
-        let root = prepare_root(&format!("bypass-marker-{index}"))?;
         let content = format!(
             "{marker}\ndef test_a():\n    assert add(1, 2) == 3\ndef test_b():\n    assert add(1, 2) == 3\n"
         );
-        write_test_file(&root, "tests/test_a.py", &content)?;
-        write_remove_config(
-            &root,
+        let (root, input) = prepare_strip_case(
+            &format!("bypass-marker-{index}"),
+            &content,
             r#"{"glob":"tests/*.py","rules":["duplicate-test"],"reason":"duplicate of an existing test"}"#,
         )?;
-        let input = strip_payload(&root, "tests/test_a.py", &content);
 
         // when
         let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;

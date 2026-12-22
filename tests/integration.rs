@@ -36,10 +36,7 @@ fn full_pipeline_given_suppression_marker_filters_out() {
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// `(rule, confidence)` pairs from the hook's rendered XML.
-fn detected_with_confidence(
-    case: &Case,
-) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+fn run_low_case(case: &Case) -> Result<String, Box<dyn std::error::Error>> {
     let payload = payload_for(case).to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_test-checker"))
         .arg("--min-confidence")
@@ -54,7 +51,14 @@ fn detected_with_confidence(
         .ok_or("stdin handle unavailable")?
         .write_all(payload.as_bytes())?;
     let output = child.wait_with_output()?;
-    let text = String::from_utf8_lossy(&output.stderr);
+    Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+/// `(rule, confidence)` pairs from the hook's rendered XML.
+fn detected_with_confidence(
+    case: &Case,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    let text = run_low_case(case)?;
     Ok(text
         .split("<finding ")
         .skip(1)
@@ -111,21 +115,7 @@ fn payload_for(case: &Case) -> serde_json::Value {
 /// every confidence band, so the binary runs at `--min-confidence low`; a clean case must then
 /// still produce no findings.
 fn detected(case: &Case) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let payload = payload_for(case).to_string();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_test-checker"))
-        .arg("--min-confidence")
-        .arg("low")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .as_mut()
-        .ok_or("stdin handle unavailable")?
-        .write_all(payload.as_bytes())?;
-    let output = child.wait_with_output()?;
-    let text = String::from_utf8_lossy(&output.stderr);
+    let text = run_low_case(case)?;
     Ok(text
         .split("rule=\"")
         .skip(1)
