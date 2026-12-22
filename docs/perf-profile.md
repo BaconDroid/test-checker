@@ -79,8 +79,8 @@ typescript test query** — the cost is grammar-bound, not source-bound. `get_la
 3. **Process start ≈ 2.2 ms** (60 MB binary with statically linked grammars) — real but minor.
 
 **Injection query.** `runtime_by_name` compiles it unconditionally when the pack bundles one.
-For 21 of 35 languages `get_injections_query` returns `None` > zero cost;
-for the 14 that bundle one it is an extra `Query::new` even when the file has no injection site. It
+For 21 of 36 languages `get_injections_query` returns `None` > zero cost;
+for the 15 that bundle one it is an extra `Query::new` even when the file has no injection site. It
 cannot be deferred in-repo: the query is what discovers the regions (`tests/detector.rs` depends on
 the html `<script>` injection finding).
 
@@ -120,7 +120,7 @@ process-start tuning (≤ 2.2 ms at best).
 ## Test coverage relevant to a refactor
 
 - **Rule * language matrix: exists** - `tests/detector.rs:471,493,515` over `FRAMEWORK_CASES` (21)
-  + `NON_FRAMEWORK_CASES` (14) = 35 cases = all enabled languages.
+  + `NON_FRAMEWORK_CASES` (15) = 36 cases = all enabled languages.
 - **Findings snapshot (identical before/after): does NOT exist.** The closest guarantees are
   `eval/corpus.json` (per-rule recall floor) and `parity/vectors.json` (exact message/exit contract).
   A refactor would need a temporary before/after findings comparison.
@@ -136,7 +136,7 @@ Checks requested after the first version of this profile:
   analysis**, not process startup.
 - **Release profile:** already `opt-level = 3`, `lto = "fat"`, `codegen-units = 1` — no obvious
   profile win left.
-- **Grammar registration:** lazy per language, not all 35 at startup. The pack keeps
+- **Grammar registration:** lazy per language, not all 36 at startup. The pack keeps
   `static REGISTRY: LazyLock<LanguageRegistry>` and `get_language(name)` looks the language up on
   demand (pack `lib.rs:96,189-200`).
 - **Large-file prefilter:** skipped (see option 2 above) — not a ~30-line, safely provable change.
