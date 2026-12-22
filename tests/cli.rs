@@ -380,7 +380,7 @@ fn cli_given_strip_with_approved_duplicate_removes_the_flagged_copy() -> std::io
     let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
-    let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+    let output = run_checker(&input, &["--strip"])?;
 
     // then: the flagged copy (the second body) is gone, the first body is byte-identical
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -703,6 +703,69 @@ fn cli_given_strip_policy_aggressive_removes_low_confidence_candidates() -> std:
 }
 
 #[test]
+fn cli_given_strip_default_medium_floor_ignores_low_confidence_candidate() -> std::io::Result<()> {
+    // given: an approved low-confidence candidate (near-duplicate-test)
+    let root = prepare_root("policy-floor")?;
+    let content = "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    # only a comment differs\n    assert add(1, 2) == 3\n";
+    write_test_file(&root, "tests/test_a.py", content)?;
+    write_remove_config(
+        &root,
+        r#"{"glob":"tests/*.py","rules":["near-duplicate-test"],"reason":"near duplicate differs only by a comment"}"#,
+    )?;
+    let input = strip_payload(&root, "tests/test_a.py", content);
+
+    // when: the default medium floor excludes it even under aggressive policy
+    let output = run_checker(&input, &["--strip", "--strip-policy", "aggressive"])?;
+
+    // then: it is neither reported nor removed nor listed as kept
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        stderr
+            .contains("1 finding(s) withheld by the confidence threshold (min-confidence: medium)"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("cleanup pass (aggressive): 0 removed, 0 kept awaiting approval."),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("near-duplicate-test"), "stderr: {stderr}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("tests/test_a.py"))?,
+        content
+    );
+
+    // when: low is explicitly allowed
+    let output = run_checker(
+        &input,
+        &[
+            "--strip",
+            "--strip-policy",
+            "aggressive",
+            "--min-confidence",
+            "low",
+        ],
+    )?;
+
+    // then: aggressive removes it
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cleanup pass (aggressive): 1 removed, 0 kept awaiting approval."),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("removed: test_b [near-duplicate-test]"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("tests/test_a.py"))?,
+        "def test_a():\n    assert add(1, 2) == 3\n\n"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn cli_given_strip_propose_reports_without_writing() -> std::io::Result<()> {
     // given: an approved high-confidence candidate (tautological assertion)
     let root = prepare_root("policy-propose")?;
@@ -715,7 +778,7 @@ fn cli_given_strip_propose_reports_without_writing() -> std::io::Result<()> {
     let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
-    let output = run_checker(&input, &["--strip", "--propose", "--min-confidence", "low"])?;
+    let output = run_checker(&input, &["--strip", "--propose"])?;
 
     // then: the proposal names the candidate and the file stays byte-identical
     let stderr = String::from_utf8_lossy(&output.stderr);

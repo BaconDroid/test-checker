@@ -199,8 +199,9 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
 
 - `--prompt <text>` replaces the default message; `{{findings}}` is substituted with the XML. Without
   the placeholder the custom text replaces the whole message.
-- `--min-confidence <low|medium|high>` (default `medium`) drops lower-confidence findings, so the
-  hook only exits `2` for findings at or above that level. An unrecognised value silently falls back
+- `--min-confidence <low|medium|high>` (default `medium`) drops lower-confidence findings from the
+  report and from `--strip` cleanup candidates, so the hook only exits `2` for findings at or above
+  that level and a below-floor finding is neither removed nor listed as kept. An unrecognised value silently falls back
   to `medium`. When no valid `--min-confidence` is given, the gate reads `TEST_CHECKER_MIN_CONFIDENCE`
   (`low`, `medium` or `high`; absent, empty or unknown means `medium`), so a CI job can run `low`
   without changing the command line. When the gate (or a `.test-checker.json` `allow` entry) removes every finding, the
@@ -209,9 +210,9 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
 - `--strip` runs the cleanup pass. It resolves `tool_input.file_path`/`filePath` against the payload
   `cwd` (the process cwd when absent). If the file exists, the whole file on disk is analyzed - the
   payload only names it; if the file is missing, the payload content is analyzed and never rewritten.
-  A candidate is removed when its `remove` entry in `<git root>/.test-checker.json` covers it **and**
-  the [strip policy](#strip-policy) allows its confidence; the message appends a cleanup summary,
-  and exit codes stay `0`/`2`/`1` as below.
+  A candidate is removed when its `remove` entry in `<git root>/.test-checker.json` covers it, it
+  clears the `--min-confidence` floor, **and** the [strip policy](#strip-policy) allows its
+  confidence; the message appends a cleanup summary, and exit codes stay `0`/`2`/`1` as below.
 - `--strip-policy <level>` picks how much the cleanup pass may remove on its own; see
   [strip policy](#strip-policy).
 - `--propose` reports what the cleanup pass would remove and writes nothing, so a reviewer sees the
@@ -293,8 +294,8 @@ the **text** of a read source file (substring/`includes`, regex/`toMatch`, or sn
 missing file or asserting a parsed property does not fire. `harness-edited` is `medium` on sensitive
 harness paths (CI workflows, `.gitlab-ci*`, pytest/tox/conftest, jest/vitest config) and `low`
 otherwise; `test-volume`, `near-duplicate-test`, `echo-test` and `mirror-implementation-test` are
-`low` telemetry, so the default `medium` gate hides them. Use `--min-confidence low` to see them and
-block on them.
+`low` telemetry, so the default `medium` gate hides them and excludes them from `--strip` removal
+candidates. Use `--min-confidence low` to see them, block on them, and allow their removal.
 
 Each finding carries a `confidence` of `high`/`medium`/`low`. Line rules classify the added lines of
 the captured test bodies (comments stripped) against a **masked view**: the content of string
@@ -386,7 +387,9 @@ as an `Edit`.
 | `balanced` (default) | high and medium | proven problems plus audited heuristics |
 | `aggressive` | everything flagged, including low confidence | a bulk dump you are ready to review |
 
-The ladder and the default are identical in both binaries: `balanced`. `comment-checker` targets
+The `--min-confidence` floor applies before the policy: a finding below the floor is neither
+reported nor a removal candidate, whatever the policy. The ladder and the default are identical in
+both binaries: `balanced`. `comment-checker` targets
 low-tier residual prose, so it only removes that when a run asks for `aggressive` explicitly. An approval is still required: the policy
 narrows what a `remove` entry may remove, it never replaces the entry. `--propose` pairs with any
 level and prints the count and policy that `--strip` would apply, so the review happens before the
