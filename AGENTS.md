@@ -17,9 +17,9 @@ owns tree-sitter parsing (per-language `Runtime` + a deterministic parser-operat
 test-body capture, comment capture (host + injected), and the edit diff. `src/rules.rs`
 owns the rule catalog: one classifier per rule over the added lines / diff. `src/language.rs` owns
 the extension→grammar map, the per-language test-body query, and the test-path globs.
-`src/filters.rs` owns the BDD/directive/shebang allow-lists, the `test-checker: allow` suppression
-marker, and the agent-memo phrase catalog. `src/output.rs` renders the grouped `<findings>` XML and
-the dedicated agent-memo banner. `tests/parity.rs` (with `parity/vectors.json`) plus the
+`src/filters.rs` owns the BDD/directive/shebang allow-lists and the `test-checker: allow`
+suppression marker. `src/output.rs` renders the grouped `<findings>` XML and the hook message.
+`tests/parity.rs` (with `parity/vectors.json`) plus the
 exact-message/exit-code assertions in `tests/api.rs` are the owners of the shared hook wire contract
 (message prefix, exit-code mapping, XML shape, fail-open skip reasons).
 

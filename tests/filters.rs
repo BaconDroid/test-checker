@@ -1,6 +1,5 @@
 use test_checker::filters::{
-    BddFilter, DirectiveFilter, ShebangFilter, SuppressionFilter, apply_filters,
-    is_agent_memo_phrase, is_line_suppressed,
+    BddFilter, DirectiveFilter, ShebangFilter, SuppressionFilter, apply_filters, is_line_suppressed,
 };
 use test_checker::models::{Confidence, Finding};
 
@@ -185,23 +184,6 @@ fn apply_filters_given_regular_finding_keeps_it() {
 
     // then
     assert_eq!(result.len(), 1);
-}
-
-#[test]
-fn agent_memo_phrase_given_memo_text_returns_true() {
-    // then
-    assert!(is_agent_memo_phrase("Changed from old to new"));
-    assert!(is_agent_memo_phrase("now this uses the new parser"));
-    assert!(is_agent_memo_phrase("oldValue -> newValue"));
-    assert!(is_agent_memo_phrase("Modified to use new implementation"));
-}
-
-#[test]
-fn agent_memo_phrase_given_behavioral_text_returns_false() {
-    // then
-    assert!(!is_agent_memo_phrase("adds numbers"));
-    assert!(!is_agent_memo_phrase("returns the sum of two numbers"));
-    assert!(!is_agent_memo_phrase("rejects invalid input"));
 }
 
 fn rule_finding(rule: &str, text: &str) -> Finding {

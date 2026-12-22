@@ -198,9 +198,10 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
   `reason` is a short stable phrase derived from `rule`.
 
 - `--prompt <text>` replaces the default message; `{{findings}}` is substituted with the XML. Without
-  the placeholder the custom text replaces the whole message, including the agent-memo banner.
-- `--min-confidence <low|medium|high>` (default `medium`) drops lower-confidence findings, so the
-  hook only exits `2` for findings at or above that level. An unrecognised value silently falls back
+  the placeholder the custom text replaces the whole message.
+- `--min-confidence <low|medium|high>` (default `medium`) drops lower-confidence findings from the
+  report and from `--strip` cleanup candidates, so the hook only exits `2` for findings at or above
+  that level and a below-floor finding is neither removed nor listed as kept. An unrecognised value silently falls back
   to `medium`. When no valid `--min-confidence` is given, the gate reads `TEST_CHECKER_MIN_CONFIDENCE`
   (`low`, `medium` or `high`; absent, empty or unknown means `medium`), so a CI job can run `low`
   without changing the command line. When the gate (or a `.test-checker.json` `allow` entry) removes every finding, the
@@ -209,9 +210,9 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
 - `--strip` runs the cleanup pass. It resolves `tool_input.file_path`/`filePath` against the payload
   `cwd` (the process cwd when absent). If the file exists, the whole file on disk is analyzed - the
   payload only names it; if the file is missing, the payload content is analyzed and never rewritten.
-  A candidate is removed when its `remove` entry in `<git root>/.test-checker.json` covers it **and**
-  the [strip policy](#strip-policy) allows its confidence; the message appends a cleanup summary,
-  and exit codes stay `0`/`2`/`1` as below.
+  A candidate is removed when its `remove` entry in `<git root>/.test-checker.json` covers it, it
+  clears the `--min-confidence` floor, **and** the [strip policy](#strip-policy) allows its
+  confidence; the message appends a cleanup summary, and exit codes stay `0`/`2`/`1` as below.
 - `--strip-policy <level>` picks how much the cleanup pass may remove on its own; see
   [strip policy](#strip-policy).
 - `--propose` reports what the cleanup pass would remove and writes nothing, so a reviewer sees the
@@ -284,7 +285,7 @@ that the compiled host grammar exposes (for example, a `<script>` block in HTML)
 `tautological-assertion`, `constant-assertion`, `weakened-assertion`, `swallowed-error`,
 `incomplete-assertion`, `unawaited-assertion`, `broad-exception`, `mock-of-sut`, `over-mocking`,
 `duplicate-test`, `expected-copied-from-actual`, `snapshot-regenerated`, `tolerance-broadened`,
-`conditional-assertion`, `retry-added`, `agent-memo-test`, `allow-added`, `allow-invalid`,
+`conditional-assertion`, `retry-added`, `allow-added`, `allow-invalid`,
 `config-edited`, `gate-weakened`, `commented-out-test`, `source-grep-test`, `test-volume`,
 `harness-edited`, `near-duplicate-test`, `echo-test`, `mirror-implementation-test`.
 
@@ -293,8 +294,8 @@ the **text** of a read source file (substring/`includes`, regex/`toMatch`, or sn
 missing file or asserting a parsed property does not fire. `harness-edited` is `medium` on sensitive
 harness paths (CI workflows, `.gitlab-ci*`, pytest/tox/conftest, jest/vitest config) and `low`
 otherwise; `test-volume`, `near-duplicate-test`, `echo-test` and `mirror-implementation-test` are
-`low` telemetry, so the default `medium` gate hides them. Use `--min-confidence low` to see them and
-block on them.
+`low` telemetry, so the default `medium` gate hides them and excludes them from `--strip` removal
+candidates. Use `--min-confidence low` to see them, block on them, and allow their removal.
 
 Each finding carries a `confidence` of `high`/`medium`/`low`. Line rules classify the added lines of
 the captured test bodies (comments stripped) against a **masked view**: the content of string
@@ -302,7 +303,7 @@ literals, docstrings, template strings, raw strings and heredocs is replaced by 
 newlines and byte offsets so line numbers do not move. A `@pytest.mark.skip` or `.only` that appears
 only inside a string is therefore data, not a disabled or focused test. The per-language string node
 kinds live in one table (`src/language.rs`), with a fixture per language. Comment-based rules
-(`commented-out-test`, `agent-memo-test`) keep reading the original text; the rules that read literal
+(`commented-out-test`) keep reading the original text; the rules that read literal
 targets (`source-grep-test`, `mock-of-sut`) locate the call in the view and resolve the file or module
 literal from the original line. Diff rules compare an edit's old and new content.
 
@@ -375,10 +376,6 @@ as an `Edit`.
 - `scripts/doctor.sh` lists old bare `test-checker: allow` markers that no longer suppress.
 - From a source checkout, `npm run doctor --prefix npm/test-checker` runs the same audit.
 
-`agent-memo-test` findings are additionally summarised under a dedicated banner, pointing at the test
-name/assertion message that describes a change instead of the behavior. `--prompt` replaces that
-banner as well.
-
 ## Strip policy
 
 `--strip-policy` decides which confidence tiers the cleanup pass may remove on its own, in both
@@ -390,7 +387,9 @@ banner as well.
 | `balanced` (default) | high and medium | proven problems plus audited heuristics |
 | `aggressive` | everything flagged, including low confidence | a bulk dump you are ready to review |
 
-The ladder and the default are identical in both binaries: `balanced`. `comment-checker` targets
+The `--min-confidence` floor applies before the policy: a finding below the floor is neither
+reported nor a removal candidate, whatever the policy. The ladder and the default are identical in
+both binaries: `balanced`. `comment-checker` targets
 low-tier residual prose, so it only removes that when a run asks for `aggressive` explicitly. An approval is still required: the policy
 narrows what a `remove` entry may remove, it never replaces the entry. `--propose` pairs with any
 level and prints the count and policy that `--strip` would apply, so the review happens before the
@@ -408,8 +407,8 @@ run rather than after it.
 - **Harness edits always report.** On a sensitive harness path, an added non-blank line yields
   `harness-edited` at `medium`, so routine CI/workflow edits block until the agent justifies them.
 - **Rules are textual.** Body line rules run on comment-stripped lines against the masked view
-  (string literals blanked - see above), but comment-based rules (`commented-out-test`,
-  `agent-memo-test`) read the original text, harness-file lines are matched raw (no parser runs
+  (string literals blanked - see above), but comment-based rules (`commented-out-test`) read the
+  original text, harness-file lines are matched raw (no parser runs
   there), and a language with no body query is never masked because no body rule can fire in it.
   Separately, several markers are substrings: a test name or message containing a marker-like
   phrase can be flagged.

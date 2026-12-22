@@ -631,7 +631,8 @@ fn retain_unsuppressed(
     before - findings.len()
 }
 
-/// Build the normal report, apply approved removals, and append the cleanup summary.
+/// Build the normal report, apply the confidence floor and approved removals, and append the
+/// cleanup summary.
 #[allow(clippy::too_many_arguments)]
 fn strip_report(
     findings: &[Finding],
@@ -649,7 +650,10 @@ fn strip_report(
 ) -> HookOutcome {
     let candidates: Vec<&Finding> = findings
         .iter()
-        .filter(|finding| is_removable_rule(&finding.rule))
+        .filter(|finding| {
+            is_removable_rule(&finding.rule)
+                && passes_confidence_floor(finding.confidence, min_confidence)
+        })
         .collect();
     let mut spans = Vec::new();
     let mut span_error = None;
@@ -1230,7 +1234,7 @@ fn gate_and_format(
     let filtered = apply_filters_without_suppression(findings);
     let kept: Vec<Finding> = filtered
         .iter()
-        .filter(|finding| confidence_rank(finding.confidence) >= confidence_rank(min_confidence))
+        .filter(|finding| passes_confidence_floor(finding.confidence, min_confidence))
         .cloned()
         .collect();
     if !kept.is_empty() {
@@ -1335,6 +1339,10 @@ const fn confidence_rank(confidence: Confidence) -> u8 {
         Confidence::Medium => 1,
         Confidence::High => 2,
     }
+}
+
+const fn passes_confidence_floor(confidence: Confidence, min_confidence: Confidence) -> bool {
+    confidence_rank(confidence) >= confidence_rank(min_confidence)
 }
 
 #[must_use]

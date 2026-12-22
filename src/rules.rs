@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use crate::filters::is_agent_memo_phrase;
 use crate::language::{is_sensitive_harness_path, language_for_path};
 use crate::models::{Confidence, Finding};
 
@@ -890,8 +889,7 @@ pub fn classify_diff_line(
     )
 }
 
-/// Classify the line against the masked view while reading `original` for the comment/text rules
-/// (`agent-memo-test` names the strings a test carries, which the masked view has blanked).
+/// Classify the line against the masked view while reading `original` for comment and literal text.
 #[must_use]
 pub fn classify_added_line_with_original(
     file_path: &str,
@@ -988,9 +986,6 @@ fn classify_line(
         findings.push(finding);
     }
     if let Some(finding) = classify_mock_of_sut(file_path, &line, text, original) {
-        findings.push(finding);
-    }
-    if let Some(finding) = classify_agent_memo(file_path, &line, original) {
         findings.push(finding);
     }
     if let Some(finding) = classify_incomplete_assertion(file_path, &line, text, javascript) {
@@ -1959,79 +1954,6 @@ fn classify_mock_of_sut(
     })
 }
 
-fn classify_agent_memo(file_path: &str, line: &AddedLine<'_>, text: &str) -> Option<Finding> {
-    let mut candidates = quoted_strings(text);
-    if let Some(name) = test_name_literal(text) {
-        candidates.push(name);
-    }
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates
-        .iter()
-        .any(|candidate| is_agent_memo_phrase(candidate))
-        .then(|| {
-            finish(
-                "agent-memo-test",
-                Confidence::Medium,
-                "A test name or assertion message describes what changed instead of the behavior.",
-                line,
-                file_path,
-            )
-        })
-}
-
-/// The literal a test-level message occupies on an assertion line, if it is a bare quoted string.
-///
-/// Only the message argument counts: the top-level argument list is split (quotes and nesting
-/// respected) and the last argument must itself be a quoted literal. A fixture passed to a helper
-/// (`assert!(is_agent_memo_phrase("Changed from X to Y"))`) is a nested call, so it is not a message.
-#[must_use]
-pub(crate) fn assertion_message_literal(line: &str) -> Option<String> {
-    let line = line.trim();
-    if let Some(rest) = line.strip_prefix("assert ") {
-        let spans = split_top_level_spans(rest, 0);
-        if spans.len() >= 2 {
-            return quoted_literal(&rest[spans[1].0..spans[1].1]);
-        }
-    }
-    for (marker, min_args) in [
-        ("debug_assert!(", 2),
-        ("assert_eq!(", 3),
-        ("assert_ne!(", 3),
-        ("assert!(", 2),
-        ("assertEquals(", 3),
-        ("assertEqual(", 3),
-        ("assert.deepEqual(", 3),
-        ("assert.equal(", 3),
-        ("assertThat(", 3),
-        (".NotContains(", 4),
-        (".Contains(", 4),
-        (".NotEqual(", 4),
-        (".Equal(", 4),
-        (".EqualValues(", 4),
-    ] {
-        if let Some(inner) = inner_args_span(line, marker) {
-            let spans = split_top_level_spans(&line[inner.0..inner.1], inner.0);
-            if spans.len() >= min_args {
-                let last = spans[spans.len() - 1];
-                return quoted_literal(&line[last.0..last.1]);
-            }
-        }
-    }
-    None
-}
-
-fn quoted_literal(text: &str) -> Option<String> {
-    let text = text.trim();
-    for quote in ['"', '\'', '`'] {
-        if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) {
-            return Some(text[1..text.len() - 1].to_owned());
-        }
-    }
-    None
-}
-
 /// Whether `value` (an already-unquoted literal) names a source file by its extension.
 fn is_source_file_name(value: &str) -> bool {
     let Some(extension) = std::path::Path::new(value)
@@ -2612,13 +2534,6 @@ fn quoted_strings(text: &str) -> Vec<String> {
         }
     }
     strings
-}
-
-fn test_name_literal(text: &str) -> Option<String> {
-    let index = ["it(", "test(", "describe(", "specify(", "context("]
-        .into_iter()
-        .find_map(|marker| text.find(marker))?;
-    quoted_strings(&text[index..]).into_iter().next()
 }
 
 fn is_constant_bool_assertion(text: &str) -> bool {
@@ -3353,22 +3268,6 @@ mod tests {
             !findings
                 .iter()
                 .any(|finding| finding.rule == "assertion-removed")
-        );
-    }
-
-    #[test]
-    fn classify_added_line_given_behavioral_test_name_is_not_agent_memo() {
-        // given
-        let added = lines(&["it('adds numbers', () => {})"]);
-
-        // when
-        let findings = classify_added_line("tests/app.test.js", &added, 0);
-
-        // then
-        assert!(
-            !findings
-                .iter()
-                .any(|finding| finding.rule == "agent-memo-test")
         );
     }
 
