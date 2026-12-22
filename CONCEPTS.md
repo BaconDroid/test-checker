@@ -66,15 +66,18 @@ silently.
 ## Removal findings at the default gate
 
 The hook's default gate is **`--min-confidence medium`**. A broad refactor can produce
-`test-removed`/`assertion-removed` findings that are real but not tampering, so the refactor guard
-demotes those two rules to **Low** instead of stopping at Medium (a Medium finding would still exit
-`2`). A Low finding is **invisible to the agent at the default gate**: the hook exits `0`, prints no
-`Skipping:` line for it, and the agent sees nothing. The confidence floor also gates `--strip`
-cleanup candidates: a finding below `--min-confidence` is neither reported nor removed, nor listed
-as kept awaiting approval, even when a `.test-checker.json` `remove` entry approves its rule. The
-finding is only visible (and removable) to a human or a CI job that runs with `--min-confidence
-low`. All other rules keep their existing confidence, and a genuine deletion in a file that was
-not mass-rewritten stays High and still blocks.
+`assertion-removed` findings that are real but not tampering, so the refactor guard demotes
+`assertion-removed` to **Low** instead of stopping at Medium (a Medium finding would still exit
+`2`). `test-removed` is demoted to Low only when the same edit adds at least one new test body (or
+when the edit adds at least as many tests as it removes); a mass rewrite that deletes a test with
+no replacement leaves `test-removed` at **High** and still blocks the default gate. A Low finding is
+**invisible to the agent at the default gate**: the hook exits `0`, prints no `Skipping:` line for
+it, and the agent sees nothing. The confidence floor also gates `--strip` cleanup candidates: a
+finding below `--min-confidence` is neither reported nor removed, nor listed as kept awaiting
+approval, even when a `.test-checker.json` `remove` entry approves its rule. The finding is only
+visible (and removable) to a human or a CI job that runs with `--min-confidence low`. All other
+rules keep their existing confidence, and a genuine deletion in a file that was not mass-rewritten
+stays High and still blocks.
 
 A proposed (not implemented) CI guard for this gap: on every PR, compute the set of test declarations
 and assertion subjects in the base and head revisions, and post a PR comment with the delta — "this
