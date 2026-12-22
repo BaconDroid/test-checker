@@ -648,6 +648,7 @@ fn strip_report(
     policy: StripPolicy,
     propose: bool,
 ) -> HookOutcome {
+    let blocked = content.is_some_and(engine::has_removal_blocking_marker);
     let candidates: Vec<&Finding> = findings
         .iter()
         .filter(|finding| {
@@ -672,7 +673,8 @@ fn strip_report(
     let mut kept = Vec::new();
     let mut seen_spans = HashSet::new();
     for candidate in &candidates {
-        let approved = suppression_config.removable(match_path, &candidate.rule)
+        let approved = !blocked
+            && suppression_config.removable(match_path, &candidate.rule)
             && policy.allows(candidate.confidence);
         let span = enclosing_span(&spans, candidate.line_number);
         let name = span
@@ -699,7 +701,8 @@ fn strip_report(
         }
     }
 
-    let approved_without_file = !propose
+    let approved_without_file = !blocked
+        && !propose
         && target.is_none()
         && candidates
             .iter()
@@ -724,8 +727,11 @@ fn strip_report(
         }
     }
 
-    let note =
-        approved_without_file.then_some("the target file is not on disk; nothing was rewritten");
+    let note = if blocked {
+        Some("cleanup pass skipped - bypass marker present")
+    } else {
+        approved_without_file.then_some("the target file is not on disk; nothing was rewritten")
+    };
     let summary = strip_summary(
         if propose { &proposed } else { &removed },
         &kept,
