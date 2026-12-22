@@ -2112,19 +2112,6 @@ pub fn classify_test_body(
     classify_test_body_with_original(file_path, body_start, body, body, true)
 }
 
-/// Classify a captured test body, suppressing the rules that need the whole test when the parsed
-/// fragment is unreliable (it does not contain the complete test).
-#[must_use]
-#[cfg(test)]
-pub(crate) fn classify_test_body_with_reliability(
-    file_path: &str,
-    body_start: usize,
-    body: &[AddedLine<'_>],
-    reliable: bool,
-) -> Vec<Finding> {
-    classify_test_body_with_original(file_path, body_start, body, body, reliable)
-}
-
 /// [`classify_test_body`] over the masked view, with `original_body` read only by the rules that
 /// depend on literal text (`source-grep-test` names the file a read call opens).
 #[must_use]
@@ -2832,7 +2819,7 @@ mod tests {
     use super::{
         AddedLine, Confidence, DiffContext, assertion_operands, classify_added_line,
         classify_diff_line, classify_harness_line, classify_test_body,
-        classify_test_body_with_reliability, diff_findings, looks_like_commented_out_test,
+        classify_test_body_with_original, diff_findings, looks_like_commented_out_test,
     };
 
     fn lines<'a>(texts: &'a [&'a str]) -> Vec<AddedLine<'a>> {
@@ -4211,7 +4198,8 @@ mod tests {
         let body = lines(&["it('x', () => {", "  dto.name = name;", "});"]);
 
         // when
-        let findings = classify_test_body_with_reliability("tests/app.test.js", 1, &body, false);
+        let findings =
+            classify_test_body_with_original("tests/app.test.js", 1, &body, &body, false);
 
         // then: absence of an assertion is not trustworthy on an incomplete fragment
         assert!(

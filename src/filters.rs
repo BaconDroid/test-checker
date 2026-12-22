@@ -279,6 +279,7 @@ struct InvalidMarker {
 pub(crate) struct SuppressionIndex {
     rules_by_line: HashMap<usize, Vec<String>>,
     invalid: Vec<InvalidMarker>,
+    added_marker: bool,
 }
 
 impl SuppressionIndex {
@@ -300,7 +301,9 @@ impl SuppressionIndex {
             };
             match marker {
                 Ok(marker) => {
-                    if !added.contains(&offset) {
+                    if added.contains(&offset) {
+                        index.added_marker = true;
+                    } else {
                         index
                             .rules_by_line
                             .entry(offset + 1)
@@ -316,6 +319,12 @@ impl SuppressionIndex {
             }
         }
         index
+    }
+
+    /// Whether a valid marker sat on an added line in this fragment.
+    #[must_use]
+    pub(crate) const fn added_marker(&self) -> bool {
+        self.added_marker
     }
 
     /// Whether a valid marker on the finding's line or the line above lists its rule.
@@ -680,28 +689,6 @@ fn segment_matches(pattern: &str, text: &str) -> bool {
     matched[pattern.len()][text.len()]
 }
 
-/// Whether any marker inside a comment node sits on an added line.
-///
-/// `added` is `None` for a whole-file write, where every line counts as added.
-#[must_use]
-pub(crate) fn has_marker_in_comments(
-    content: &str,
-    added: Option<&HashSet<usize>>,
-    comment_ranges: &[(usize, usize)],
-) -> bool {
-    let mut line_start = 0;
-    for (offset, line) in content.split('\n').enumerate() {
-        let on_added_line = added.is_none_or(|added| added.contains(&offset));
-        let found =
-            on_added_line && parse_marker_in_line(line, line_start, comment_ranges).is_some();
-        line_start += line.len() + 1;
-        if found {
-            return true;
-        }
-    }
-    false
-}
-
 #[must_use]
 pub fn apply_filters(findings: &[Finding]) -> Vec<Finding> {
     let suppression = SuppressionFilter;
@@ -816,5 +803,27 @@ mod tests {
 
         // then
         assert!(!index.is_suppressed(&line_finding("skip-added", 3)));
+    }
+
+    #[test]
+    fn suppression_index_records_only_a_valid_marker_on_an_added_line() {
+        // given: a valid marker on line 1 (0-based) and an invalid marker on line 2
+        let content = "x\n# test-checker: allow skip-added -- tracked upstream #12\n# test-checker: allow not-a-rule -- tracked upstream #12\n";
+        let ranges = [(0, content.len())];
+
+        // when: the valid marker's line is added
+        let index = SuppressionIndex::from_content(content, &HashSet::from([1]), &ranges);
+        // then: the added marker is recorded
+        assert!(index.added_marker());
+
+        // when: only the invalid marker's line is added
+        let index = SuppressionIndex::from_content(content, &HashSet::from([2]), &ranges);
+        // then: an invalid marker does not count
+        assert!(!index.added_marker());
+
+        // when: nothing is added
+        let index = SuppressionIndex::from_content(content, &HashSet::new(), &ranges);
+        // then: a pre-existing marker is not recorded as added
+        assert!(!index.added_marker());
     }
 }
