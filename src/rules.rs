@@ -198,8 +198,8 @@ const NESTED_TEST_MARKERS: &[&str] = &[
 /// supported grammar's file extension, including the alternate `haskell` spelling alongside `hs`.
 const SOURCE_FILE_EXTENSIONS: &[&str] = &[
     "py", "js", "ts", "tsx", "jsx", "rs", "go", "java", "rb", "php", "c", "cpp", "h", "hpp", "cs",
-    "kt", "swift", "scala", "lua", "ex", "exs", "hs", "haskell", "dart", "r", "zig", "groovy",
-    "ml", "mli", "sh", "bash", "bats", "elm",
+    "kt", "swift", "scala", "lua", "nix", "ex", "exs", "hs", "haskell", "dart", "r", "zig",
+    "groovy", "ml", "mli", "sh", "bash", "bats", "elm",
 ];
 
 /// Callee substrings that mark a file-read call; a source-file literal on the same line names

@@ -274,12 +274,13 @@ gate marker (`|| true`, `|| exit 0`, `continue-on-error: true`, `allow_failure: 
 
 ## Languages
 
-Every language compiled by `tree-sitter-language-pack` (35, listed in `.cargo/config.toml`'s
+Every language compiled by `tree-sitter-language-pack` (36, listed in `.cargo/config.toml`'s
 `TSLP_LANGUAGES`) is parsed. A language yields body-based findings only when it has a real test
 framework and a compiling test-body query (21): python, javascript, typescript, tsx, go, rust,
 ruby, java, csharp, php, kotlin, swift, scala, elixir, lua, c, cpp, groovy, ocaml, elm, bash.
 `.bats` files use the bash grammar. Other languages (`dockerfile`, `hcl`, `proto`, `toml`, `yaml`,
-`css`, `html`, `cue`, …) parse cleanly and report nothing body-based. The `commented-out-test`
+`css`, `html`, `cue`, `nix`, ...) have no test-body query: they parse cleanly and report nothing
+body-based. The `commented-out-test`
 signal runs over comment captures for every language, including comments inside injected regions
 that the compiled host grammar exposes (for example, a `<script>` block in HTML).
 

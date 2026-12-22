@@ -315,6 +315,7 @@ mod tests {
         "kt",
         "kts",
         "lua",
+        "nix",
         "ml",
         "php",
         "proto",

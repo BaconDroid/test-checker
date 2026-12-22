@@ -35,6 +35,7 @@
     ".mjs": "javascript",
     ".ml": "ocaml",
     ".mts": "typescript",
+    ".nix": "nix",
     ".php": "php",
     ".proto": "proto",
     ".py": "python",
