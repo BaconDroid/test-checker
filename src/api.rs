@@ -7,7 +7,7 @@ use crate::detector::{DetectError, DetectResult, TestDetector, TestSpan, comment
 use crate::engine::{self, null_default};
 use crate::filters::{
     CONFIG_FILE_NAME, SuppressionConfig, SuppressionIndex, apply_filters_without_suppression,
-    git_root, has_marker_in_comments, is_config_path,
+    git_root, is_config_path,
 };
 use crate::language::{analyzable_language_for_path, is_harness_path, is_test_path};
 use crate::models::{Confidence, Edit, Finding, StripPolicy};
@@ -35,10 +35,6 @@ const REMOVABLE_RULES: &[&str] = &[
     "echo-test",
     "mirror-implementation-test",
 ];
-
-fn is_removable_rule(rule: &str) -> bool {
-    REMOVABLE_RULES.contains(&rule)
-}
 
 /// The hook tool that produced a change. Claude Code sends `Write`/`Edit`/`MultiEdit`; the
 /// `OpenCode` plugin normalizes to the same names but also forwards `apply_patch`, so matching is
@@ -331,11 +327,11 @@ fn evaluate(
             include_body_tests,
         );
     }
-    let marker_added = marker_added_in_change(tool, hook_input, file_path);
     let ChangeFindings {
         mut findings,
         invalid_markers,
         baseline_note,
+        marker_added,
     } = match analyze_change(
         tool,
         hook_input,
@@ -460,14 +456,22 @@ fn evaluate_strip(
 ) -> HookOutcome {
     let resolved = resolve_target_path(file_path, cwd);
     let disk_content = resolved.as_deref().and_then(read_target);
-    if let Some(content) = disk_content.as_deref() {
+    let whole_file: Option<(&str, Option<&Path>, String)> =
+        if tool == ToolKind::Write && disk_content.is_none() {
+            Some((get_content_to_check(hook_input), None, file_path.to_owned()))
+        } else {
+            disk_content.as_deref().map(|content| {
+                let match_path = resolved.as_deref().map_or_else(
+                    || file_path.to_owned(),
+                    |path| path.to_string_lossy().into_owned(),
+                );
+                (content, resolved.as_deref(), match_path)
+            })
+        };
+    if let Some((content, target, match_path)) = whole_file {
         if content.len() > MAX_CONTENT_BYTES {
             return skip("File too large");
         }
-        let match_path = resolved.as_deref().map_or_else(
-            || file_path.to_owned(),
-            |path| path.to_string_lossy().into_owned(),
-        );
         let (findings, suppressed) = match analyze_whole_file(
             content,
             file_path,
@@ -484,42 +488,9 @@ fn evaluate_strip(
             &findings,
             suppressed,
             Some(content),
-            resolved.as_deref(),
+            target,
             file_path,
             &match_path,
-            detector,
-            suppression_config,
-            custom_prompt,
-            min_confidence,
-            policy,
-            propose,
-        );
-    }
-
-    if tool == ToolKind::Write {
-        let content = get_content_to_check(hook_input);
-        if content.len() > MAX_CONTENT_BYTES {
-            return skip("File too large");
-        }
-        let (findings, suppressed) = match analyze_whole_file(
-            content,
-            file_path,
-            file_path,
-            detector,
-            suppression_config,
-            include_commented_out_tests,
-            include_body_tests,
-        ) {
-            Ok(analysis) => analysis,
-            Err(outcome) => return outcome,
-        };
-        return strip_report(
-            &findings,
-            suppressed,
-            Some(content),
-            None,
-            file_path,
-            file_path,
             detector,
             suppression_config,
             custom_prompt,
@@ -530,10 +501,10 @@ fn evaluate_strip(
     }
 
     // A fragment payload names a file that is not on disk: analyze the fragment, never rewrite.
-    let marker_added = marker_added_in_change(tool, hook_input, file_path);
     let ChangeFindings {
         mut findings,
         invalid_markers,
+        marker_added,
         ..
     } = match analyze_change(
         tool,
@@ -590,8 +561,8 @@ fn analyze_whole_file(
         )
         .map_err(detect_failure)?;
     let added: HashSet<usize> = (0..content.lines().count()).collect();
-    let index =
-        SuppressionIndex::from_content(content, &added, &comment_ranges(content, file_path));
+    let ranges = comment_ranges(content, file_path);
+    let index = SuppressionIndex::from_content(content, &added, &ranges);
     findings.retain(|finding| !index.is_suppressed(finding));
     let invalid_markers = index.invalid_findings(file_path);
     let suppressed = finalize_change_findings(
@@ -600,7 +571,7 @@ fn analyze_whole_file(
         suppression_config,
         match_path,
         file_path,
-        has_marker_in_comments(content, None, &comment_ranges(content, file_path)),
+        index.added_marker(),
     );
     Ok((findings, suppressed))
 }
@@ -665,7 +636,7 @@ fn strip_report(
     let candidates: Vec<&Finding> = findings
         .iter()
         .filter(|finding| {
-            is_removable_rule(&finding.rule)
+            REMOVABLE_RULES.contains(&finding.rule.as_str())
                 && passes_confidence_floor(finding.confidence, min_confidence)
         })
         .collect();
@@ -1098,6 +1069,7 @@ struct ChangeFindings {
     findings: Vec<Finding>,
     invalid_markers: Vec<Finding>,
     baseline_note: Option<&'static str>,
+    marker_added: bool,
 }
 
 /// Detect findings for the tool input and apply the fragment-scoped suppression index.
@@ -1112,6 +1084,7 @@ fn analyze_change(
     let mut findings = Vec::new();
     let mut invalid_markers = Vec::new();
     let mut baseline_note = None;
+    let mut marker_added = false;
     match tool {
         ToolKind::Edit if hook_input.tool_input.edits.is_empty() => {
             let old_string = hook_input.tool_input.old_string.as_str();
@@ -1139,6 +1112,7 @@ fn analyze_change(
                 );
                 findings.retain(|finding| !index.is_suppressed(finding));
                 invalid_markers = index.invalid_findings(file_path);
+                marker_added = index.added_marker();
             }
         }
         ToolKind::Edit | ToolKind::MultiEdit => {
@@ -1167,6 +1141,7 @@ fn analyze_change(
                 detected.retain(|finding| !index.is_suppressed(finding));
                 findings.extend(detected);
                 invalid_markers.extend(index.invalid_findings(file_path));
+                marker_added |= index.added_marker();
             }
         }
         ToolKind::Write => {
@@ -1207,12 +1182,14 @@ fn analyze_change(
             );
             findings.retain(|finding| !index.is_suppressed(finding));
             invalid_markers = index.invalid_findings(file_path);
+            marker_added = index.added_marker();
         }
     }
     Ok(ChangeFindings {
         findings,
         invalid_markers,
         baseline_note,
+        marker_added,
     })
 }
 
@@ -1396,36 +1373,6 @@ fn get_content_to_check(input: &HookInput) -> &str {
     } else {
         input.tool_input.content.as_str()
     }
-}
-
-/// Whether a suppression marker in a comment sits on a line the change added (agent
-/// self-suppression). Markers inside string literals are invisible.
-fn marker_added_in_change(tool: ToolKind, hook_input: &HookInput, file_path: &str) -> bool {
-    match tool {
-        ToolKind::Edit if hook_input.tool_input.edits.is_empty() => added_line_has_marker(
-            file_path,
-            &hook_input.tool_input.old_string,
-            &hook_input.tool_input.new_string,
-        ),
-        ToolKind::Edit | ToolKind::MultiEdit => hook_input
-            .tool_input
-            .edits
-            .iter()
-            .any(|edit| added_line_has_marker(file_path, &edit.old_string, &edit.new_string)),
-        ToolKind::Write => {
-            let content = get_content_to_check(hook_input);
-            has_marker_in_comments(content, None, &comment_ranges(content, file_path))
-        }
-    }
-}
-
-fn added_line_has_marker(file_path: &str, old_content: &str, new_content: &str) -> bool {
-    let added = engine::added_lines(old_content, new_content);
-    has_marker_in_comments(
-        new_content,
-        Some(&added),
-        &comment_ranges(new_content, file_path),
-    )
 }
 
 fn skip(reason: &str) -> HookOutcome {
