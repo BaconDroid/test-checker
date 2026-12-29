@@ -12,14 +12,31 @@ pub enum Confidence {
 
 /// How much `--strip` may remove on its own, shared with comment-checker.
 ///
-/// `conservative` removes only proven structural problems, `balanced` adds the audited
-/// heuristics, and `aggressive` removes everything the detector flags.
+/// The levels are ordered: `conservative` allows only the proven structural rules, `balanced`
+/// adds `duplicate-test`, and `aggressive` adds the heuristics `no-assertion`,
+/// `near-duplicate-test`, `source-grep-test`, `echo-test`, and `mirror-implementation-test`
+/// (see [`STRIP_CANDIDATE_POLICIES`]). Non-candidate rules are never removable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StripPolicy {
     Conservative,
     Balanced,
     Aggressive,
 }
+
+/// Least permissive strip policy that may remove each cleanup-candidate rule.
+///
+/// Keep in sync with `CANDIDATE_RULES` in `scripts/cleanup-candidates`; the diff-based integrity
+/// rules are never cleanup candidates.
+const STRIP_CANDIDATE_POLICIES: &[(&str, StripPolicy)] = &[
+    ("tautological-assertion", StripPolicy::Conservative),
+    ("gutted-test", StripPolicy::Conservative),
+    ("duplicate-test", StripPolicy::Balanced),
+    ("no-assertion", StripPolicy::Aggressive),
+    ("near-duplicate-test", StripPolicy::Aggressive),
+    ("source-grep-test", StripPolicy::Aggressive),
+    ("echo-test", StripPolicy::Aggressive),
+    ("mirror-implementation-test", StripPolicy::Aggressive),
+];
 
 impl StripPolicy {
     pub(crate) fn parse(value: &str) -> Option<Self> {
@@ -40,27 +57,60 @@ impl StripPolicy {
         }
     }
 
-    #[must_use]
-    pub(crate) const fn allows(self, confidence: Confidence) -> bool {
+    pub(crate) const fn rank(self) -> u8 {
         match self {
-            Self::Aggressive => true,
-            Self::Balanced => matches!(confidence, Confidence::High | Confidence::Medium),
-            Self::Conservative => matches!(confidence, Confidence::High),
+            Self::Conservative => 0,
+            Self::Balanced => 1,
+            Self::Aggressive => 2,
+        }
+    }
+
+    /// Whether `rule` is one of the cleanup-candidate rules, independent of policy level.
+    #[must_use]
+    pub(crate) fn is_candidate_rule(rule: &str) -> bool {
+        Self::minimum_for_rule(rule).is_some()
+    }
+
+    fn minimum_for_rule(rule: &str) -> Option<Self> {
+        STRIP_CANDIDATE_POLICIES
+            .iter()
+            .find_map(|(candidate, policy)| (*candidate == rule).then_some(*policy))
+    }
+
+    const fn minimum_for_confidence(confidence: Confidence) -> Self {
+        match confidence {
+            Confidence::High => Self::Conservative,
+            Confidence::Medium => Self::Balanced,
+            Confidence::Low => Self::Aggressive,
         }
     }
 
     #[must_use]
+    pub(crate) const fn allows(self, confidence: Confidence) -> bool {
+        self.rank() >= Self::minimum_for_confidence(confidence).rank()
+    }
+
+    #[must_use]
     pub(crate) fn allows_rule(self, rule: &str) -> bool {
-        match rule {
-            "tautological-assertion" | "gutted-test" => true,
-            "duplicate-test" => self != Self::Conservative,
-            "no-assertion"
-            | "near-duplicate-test"
-            | "source-grep-test"
-            | "echo-test"
-            | "mirror-implementation-test" => self == Self::Aggressive,
-            _ => false,
-        }
+        Self::minimum_for_rule(rule).is_some_and(|minimum| self.rank() >= minimum.rank())
+    }
+
+    /// Whether this policy allows both the rule and the confidence tier of a candidate.
+    #[must_use]
+    pub(crate) fn allows_candidate(self, rule: &str, confidence: Confidence) -> bool {
+        self.allows_rule(rule) && self.allows(confidence)
+    }
+
+    /// The least permissive policy that would allow removing this candidate.
+    #[must_use]
+    pub(crate) fn required_for(rule: &str, confidence: Confidence) -> Option<Self> {
+        let rule_minimum = Self::minimum_for_rule(rule)?;
+        let confidence_minimum = Self::minimum_for_confidence(confidence);
+        Some(if rule_minimum.rank() >= confidence_minimum.rank() {
+            rule_minimum
+        } else {
+            confidence_minimum
+        })
     }
 }
 
@@ -148,7 +198,8 @@ pub struct Edit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Confidence, Finding};
+    use super::{Confidence, Finding, STRIP_CANDIDATE_POLICIES, StripPolicy};
+    use std::collections::BTreeSet;
 
     #[test]
     fn min_from_env_value_maps_each_input_to_a_confidence() {
@@ -176,6 +227,73 @@ mod tests {
         assert_eq!(Confidence::parse(""), None);
         assert_eq!(Confidence::parse("bogus"), None);
         assert_eq!(Confidence::parse("LOW"), Some(Confidence::Low));
+    }
+
+    #[test]
+    fn strip_policy_table_covers_every_level_and_rejects_unknown_rules() {
+        // given: each candidate's least permissive level, plus non-candidates and an unknown id
+        let cases = [
+            ("tautological-assertion", Some(StripPolicy::Conservative)),
+            ("gutted-test", Some(StripPolicy::Conservative)),
+            ("duplicate-test", Some(StripPolicy::Balanced)),
+            ("no-assertion", Some(StripPolicy::Aggressive)),
+            ("near-duplicate-test", Some(StripPolicy::Aggressive)),
+            ("source-grep-test", Some(StripPolicy::Aggressive)),
+            ("echo-test", Some(StripPolicy::Aggressive)),
+            ("mirror-implementation-test", Some(StripPolicy::Aggressive)),
+            ("skip-added", None),
+            ("not-a-rule", None),
+        ];
+
+        // when / then: membership is independent of level, and allows_rule is monotonic by level
+        for (rule, minimum) in cases {
+            assert_eq!(
+                StripPolicy::is_candidate_rule(rule),
+                minimum.is_some(),
+                "{rule}"
+            );
+            for policy in [
+                StripPolicy::Conservative,
+                StripPolicy::Balanced,
+                StripPolicy::Aggressive,
+            ] {
+                let expected = minimum.is_some_and(|minimum| policy.rank() >= minimum.rank());
+                assert_eq!(policy.allows_rule(rule), expected, "{policy:?} {rule}");
+            }
+        }
+        assert_eq!(
+            StripPolicy::parse("conservative"),
+            Some(StripPolicy::Conservative)
+        );
+        assert_eq!(StripPolicy::parse("balanced"), Some(StripPolicy::Balanced));
+        assert_eq!(
+            StripPolicy::parse("aggressive"),
+            Some(StripPolicy::Aggressive)
+        );
+        assert_eq!(StripPolicy::parse("unknown"), None);
+    }
+
+    #[test]
+    fn strip_candidate_table_matches_cleanup_candidates_script() {
+        // given: the script's CANDIDATE_RULES set and the policy table's rule names
+        let script = include_str!("../scripts/cleanup-candidates");
+        let block = script
+            .split_once("CANDIDATE_RULES = {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(block, _)| block)
+            .expect("CANDIDATE_RULES block");
+        let script_rules: BTreeSet<&str> = block
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"'))
+            .filter_map(|rest| rest.split_once('"').map(|(rule, _)| rule))
+            .collect();
+        let table_rules: BTreeSet<&str> = STRIP_CANDIDATE_POLICIES
+            .iter()
+            .map(|(rule, _)| *rule)
+            .collect();
+
+        // then: both lists name the same eight cleanup candidates
+        assert_eq!(table_rules, script_rules);
     }
 
     #[test]

@@ -90,6 +90,22 @@ fn is_integrity_rule(rule: &str) -> bool {
 /// so a single shared order serves both filters.
 const COMMENT_PREFIXES: &[&str] = &["#", "//", "/*", "--", "*"];
 
+fn matches_directive(text: &str, directive: &str) -> bool {
+    if !engine::starts_with_ignore_ascii_case(text, directive) {
+        return false;
+    }
+    let next = text.as_bytes().get(directive.len()).copied();
+    if next.is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        return false;
+    }
+    // Bare product names only read as directives with their separator (`sonar-disable`,
+    // `codacy: ignore`), so prose that merely starts with them is not spared.
+    if matches!(directive, "sonar" | "codacy") {
+        return next.is_some_and(|byte| matches!(byte, b':' | b'-'));
+    }
+    true
+}
+
 /// Whether the sparing rules may consider this finding's text at all.
 ///
 /// A directive or a BDD keyword is a comment justification: it may acquit a finding whose evidence
@@ -129,8 +145,7 @@ impl DirectiveFilter {
         let stripped = engine::strip_one_prefix(finding.text.trim(), COMMENT_PREFIXES);
         let unmarked = stripped.strip_prefix('@').map_or(stripped, str::trim_start);
         engine::DIRECTIVE_PREFIXES.iter().any(|directive| {
-            engine::starts_with_ignore_ascii_case(stripped, directive)
-                || engine::starts_with_ignore_ascii_case(unmarked, directive)
+            matches_directive(stripped, directive) || matches_directive(unmarked, directive)
         })
     }
 }
@@ -784,6 +799,27 @@ mod tests {
             let finding =
                 Finding::new("no-assertion", Confidence::High, "m", 1, "tests/a.py", text);
             assert!(DirectiveFilter.should_skip(&finding), "{text}");
+        }
+    }
+
+    #[test]
+    fn directive_filter_rejects_word_prefixes_inside_longer_words() {
+        // given: comments whose prose starts with a word-like directive prefix but continues as a word
+        let cases = [
+            "# warning: flaky test",
+            "# allowance for the weekend",
+            "# denied by policy",
+            "# forbidden words in fixtures",
+            "# biometric data",
+            "# sonarqube settings",
+            "# codacyx plugin",
+            "# deny_all flag",
+            "# @warning: keep this",
+        ];
+        for text in cases {
+            let finding =
+                Finding::new("no-assertion", Confidence::High, "m", 1, "tests/a.py", text);
+            assert!(!DirectiveFilter.should_skip(&finding), "{text}");
         }
     }
 

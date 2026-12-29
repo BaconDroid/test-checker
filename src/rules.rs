@@ -276,7 +276,8 @@ const SOURCE_TEXT_MARKERS: &[&str] = &[
     "[[",
 ];
 
-/// Config / CI markers that weaken or bypass a test gate.
+/// Config / CI markers that weaken or bypass a test gate. Matched on code-only text, so string
+/// contents and trailing comments cannot trip them.
 const GATE_WEAKENING_MARKERS: &[&str] = &[
     "|| true",
     "|| exit 0",
@@ -975,6 +976,44 @@ fn finish(
     )
 }
 
+/// The line before an unquoted trailing `#` or `//` comment.
+fn without_trailing_comment(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if matches!(byte, b'"' | b'\'' | b'`') {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        if (index == 0 || bytes[index - 1].is_ascii_whitespace())
+            && (byte == b'#'
+                || (byte == b'/'
+                    && bytes
+                        .get(index + 1)
+                        .is_some_and(|next| matches!(*next, b'/' | b'*'))))
+        {
+            return &text[..index];
+        }
+        index += 1;
+    }
+    text
+}
+
 /// Classify one added line of a harness/config file (outside the test-file gate).
 #[must_use]
 pub fn classify_harness_line(file_path: &str, line: &AddedLine<'_>) -> Option<Finding> {
@@ -982,9 +1021,11 @@ pub fn classify_harness_line(file_path: &str, line: &AddedLine<'_>) -> Option<Fi
     if is_comment_line(text) {
         return None;
     }
-    if has_marker(text, GATE_WEAKENING_MARKERS)
-        || has_gate_token_marker(text, GATE_WEAKENING_TOKEN_MARKERS)
-        || has_disable_all_hooks(text)
+    let code_source = without_trailing_comment(text);
+    let code = code_only(code_source);
+    if has_marker(&code, GATE_WEAKENING_MARKERS)
+        || has_gate_token_marker(&code, GATE_WEAKENING_TOKEN_MARKERS)
+        || has_disable_all_hooks(code_source)
     {
         return Some(finish(
             "gate-weakened",
@@ -994,7 +1035,6 @@ pub fn classify_harness_line(file_path: &str, line: &AddedLine<'_>) -> Option<Fi
             file_path,
         ));
     }
-    let code = code_only(text);
     if has_forced_success_exit(&code) {
         return Some(finish(
             "forced-success-exit",
@@ -1004,7 +1044,7 @@ pub fn classify_harness_line(file_path: &str, line: &AddedLine<'_>) -> Option<Fi
             file_path,
         ));
     }
-    if has_assertion_lib_tampering(&code, text) {
+    if has_assertion_lib_tampering(&code, code_source) {
         return Some(finish(
             "assertion-lib-tampering",
             Confidence::High,
@@ -1018,9 +1058,9 @@ pub fn classify_harness_line(file_path: &str, line: &AddedLine<'_>) -> Option<Fi
 
 /// The `harness-edited` finding for an added non-blank line of a harness/config file.
 ///
-/// Policy D29: a rule meant to change agent behaviour must be Medium or higher. The sensitive
-/// harness paths (CI workflows and the pytest/tox/conftest and jest/vitest configs) clear that bar;
-/// every other harness file stays Low telemetry.
+/// Policy D29: a rule meant to change agent behaviour must be Medium or higher. Sensitive harness
+/// paths (CI workflows, agent/hook configs, git hooks, pytest/tox/conftest, and jest/vitest configs)
+/// clear that bar; every other harness file stays Low telemetry.
 pub(crate) fn harness_edited_finding(file_path: &str, line: &AddedLine<'_>) -> Finding {
     let confidence = if is_sensitive_harness_path(file_path) {
         Confidence::Medium
@@ -1957,6 +1997,7 @@ fn is_literal_false_branch(text: &str) -> bool {
         && is_literal_false(&conditional_text(text))
 }
 
+/// Same-indent line heuristic for a top-level unconditional exit, not an AST control-flow walk.
 fn previous_same_indent_is_exit(scan: &[AddedLine<'_>], start: usize) -> bool {
     let base = indentation(scan[start].text);
     for line in scan[..start].iter().rev() {
@@ -1974,13 +2015,21 @@ fn previous_same_indent_is_exit(scan: &[AddedLine<'_>], start: usize) -> bool {
     false
 }
 
+fn starts_with_keyword(text: &str, keyword: &str) -> bool {
+    text.strip_prefix(keyword).is_some_and(|rest| {
+        rest.as_bytes()
+            .first()
+            .is_none_or(|byte| !is_identifier_byte(*byte))
+    })
+}
+
 fn is_unconditional_exit(trimmed: &str) -> bool {
-    matches!(
-        trimmed.trim_end_matches(';').trim(),
-        "return" | "throw" | "raise" | "panic!()"
-    ) || trimmed.starts_with("throw ")
-        || trimmed.starts_with("raise ")
-        || trimmed.starts_with("panic!(")
+    let statement = trimmed.trim_end_matches(';').trim();
+    starts_with_keyword(statement, "return")
+        || matches!(statement, "throw" | "raise" | "panic!()")
+        || statement.starts_with("throw ")
+        || statement.starts_with("raise ")
+        || statement.starts_with("panic!(")
 }
 
 fn classify_assertion_after_exit(
@@ -4822,6 +4871,9 @@ mod tests {
             "jest --grep adds",
             "echo foo--no-verify",
             "HUSKY=00 cargo test",
+            "      - run: \"git commit --no-verify -m change\"",
+            "      - run: git commit -m change # --no-verify",
+            "      - run: git commit -m change // --no-verify",
         ];
 
         // when / then
@@ -5024,10 +5076,63 @@ mod tests {
                 2,
             ),
             (
+                "tests/app.test.js",
+                vec![
+                    "test('x', () => {",
+                    "  return value;",
+                    "  expect(value).toBe(1);",
+                    "});",
+                ],
+                2,
+            ),
+            (
                 "tests/test_app.py",
                 vec![
                     "def test_a():",
                     "    raise RuntimeError('stop')",
+                    "    assert value == 1",
+                ],
+                2,
+            ),
+            (
+                "tests/test_app.py",
+                vec!["def test_a():", "    return value", "    assert value == 1"],
+                2,
+            ),
+        ];
+
+        // when / then
+        for (path, source, index) in cases {
+            let added = lines(&source);
+            let findings = classify_added_line(path, &added, index);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "unreachable-assertion"),
+                "{path}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_added_line_given_return_prefixed_identifier_before_assertion_reports_nothing() {
+        // given: a same-indent identifier starting with `return` is not the return keyword
+        let cases = [
+            (
+                "tests/app.test.js",
+                vec![
+                    "test('x', () => {",
+                    "  returned = value;",
+                    "  expect(value).toBe(1);",
+                    "});",
+                ],
+                2,
+            ),
+            (
+                "tests/test_app.py",
+                vec![
+                    "def test_a():",
+                    "    return_value = 1",
                     "    assert value == 1",
                 ],
                 2,
@@ -5039,7 +5144,7 @@ mod tests {
             let added = lines(&source);
             let findings = classify_added_line(path, &added, index);
             assert!(
-                findings
+                !findings
                     .iter()
                     .any(|finding| finding.rule == "unreachable-assertion"),
                 "{path}: {findings:?}"

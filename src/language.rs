@@ -259,9 +259,10 @@ pub fn is_harness_path(file_path: &str) -> bool {
 
 /// Harness paths whose edit directly decides what CI runs.
 ///
-/// The sensitive subset of [`is_harness_path`]: CI workflows and the runner's own pytest/tox/
-/// conftest or jest/vitest configuration. Per policy D29 a finding on one of these clears the
-/// Medium bar, while every other harness file (`package.json`, `codecov.yml`, `makefile`, …) stays
+/// The sensitive subset of [`is_harness_path`]: CI workflows, agent/hook configs (`.claude`,
+/// `.codex`, `.cursor`), git hooks (`.husky`, `.pre-commit-config.yaml`), and the runner's own
+/// pytest/tox/conftest or jest/vitest configuration. Per policy D29 a finding on one of these clears
+/// the Medium bar, while every other harness file (`package.json`, `codecov.yml`, `makefile`, …) stays
 /// Low telemetry. [`is_harness_path`] remains the outer gate; this narrows within it.
 #[must_use]
 pub(crate) fn is_sensitive_harness_path(file_path: &str) -> bool {

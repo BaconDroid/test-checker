@@ -70,9 +70,11 @@ a high `config-edited` finding.
 - **Approval**: a candidate is removable only when its file matches the glob and its rule is listed
   in a valid `remove` entry. No matching entry means no removal, always. For a duplicate pair, the
   flagged copy (the later body) is the one removed.
-- **Policy**: `--strip-policy` narrows what an approval may remove by confidence tier
-  (`conservative` high only, `balanced` high and medium, `aggressive` everything flagged); a kept
-  candidate stays in the report. See [strip policy](#strip-policy).
+- **Policy**: `--strip-policy` narrows what an approval may remove by rule and confidence tier
+  (`conservative`: `tautological-assertion`, `gutted-test`; `balanced` adds `duplicate-test`;
+  `aggressive` adds `no-assertion`, `near-duplicate-test`, `source-grep-test`, `echo-test`, and
+  `mirror-implementation-test`). An approved candidate the policy disallows stays in the report as
+  kept with a policy note. See [strip policy](#strip-policy).
 - **Unit**: the whole enclosing test block, including its attribute/marker lines (Rust `#[test]`,
   Python decorators, Elixir tags, Groovy decorators). Overlapping removals collapse into one span;
   every other byte of the file stays identical.
@@ -112,18 +114,22 @@ stderr. It always exits 0 unless the arguments are invalid: a root that is not a
 It never modifies files. Diff-based integrity rules are not part of the report.
 
 `scripts/cleanup-pass --binary path/to/test-checker [root]` is the driver for the removal step. It
-walks the same test files, feeds each one to the binary with `--strip --min-confidence low`, and
-prints what was removed and what was kept awaiting approval. It never edits files itself; only the
-binary writes, and only for approved candidates. Like `cleanup-candidates`, it exits 0 unless the
-arguments are invalid.
+walks the same test files, feeds each one to the binary with `--strip --min-confidence low
+--strip-policy <level>` (default `balanced`), and prints what was removed and what was kept
+awaiting approval plus any policy note. It never edits files itself; only the binary writes, and
+only for approved candidates. Like `cleanup-candidates`, it exits 0 unless the arguments are
+invalid. Pass `--strip-policy aggressive` when `remove` entries name `no-assertion`,
+`near-duplicate-test`, `source-grep-test`, `echo-test`, or `mirror-implementation-test`.
 
 The workflow keeps the human in the loop:
 
 1. Report: run `scripts/cleanup-candidates --binary path/to/test-checker`.
 2. Approve: a human adds a `remove` entry (`glob`, `reasons`, `reason`) to `.test-checker.json` and
    commits it. The reason must be at least 12 characters; the legacy `rules` key is still accepted.
-3. Remove: run `scripts/cleanup-pass --binary path/to/test-checker`. Anything without a matching
-   `remove` entry is reported as kept and left in place.
+3. Remove: run `scripts/cleanup-pass --binary path/to/test-checker`, adding `--strip-policy
+   aggressive` for the aggressive-only rules. Anything without a matching `remove` entry, or kept
+   by the selected policy, is reported as kept and left in place; a policy note names the level
+   that would allow it.
 
 ## install
 
@@ -212,8 +218,8 @@ which covers the build, this wiring, and `scripts/doctor.sh`.
   `cwd` (the process cwd when absent). If the file exists, the whole file on disk is analyzed - the
   payload only names it; if the file is missing, the payload content is analyzed and never rewritten.
   A candidate is removed when its `remove` entry in `<git root>/.test-checker.json` covers it, it
-  clears the `--min-confidence` floor, **and** the [strip policy](#strip-policy) allows its
-  confidence; the message appends a cleanup summary, and exit codes stay `0`/`2`/`1` as below.
+  clears the `--min-confidence` floor, **and** the [strip policy](#strip-policy) allows its rule
+  and confidence; the message appends a cleanup summary, and exit codes stay `0`/`2`/`1` as below.
   If the analyzed text contains any guard or checker bypass marker (`comment-guard`,
   `comment-checker`, `test-guard`, `test-checker` - a `-disable-file` marker or an `allow` marker),
   the cleanup pass prints the report and summary but removes nothing and leaves the file untouched.
@@ -268,7 +274,8 @@ scripts and `eval/replay.py` read that committed JSON, so their file selection f
 instead of keeping a private regex copy.
 
 An added non-blank line of a harness file yields one `harness-edited` finding on the first such line
-(`medium` on CI workflows, `.gitlab-ci*`, `pytest.ini`, `tox.ini`, `conftest.py`, `jest.config.*`,
+(`medium` on CI workflows, `.gitlab-ci*`, `.claude/settings*.json`, `.codex/**`, `.cursor/**`,
+`.husky/**`, `.pre-commit-config.yaml`, `pytest.ini`, `tox.ini`, `conftest.py`, `jest.config.*`,
 and `vitest.config.*`; `low` on the other harness files). A non-comment added line that matches a
 gate marker (`|| true`, `|| exit 0`, `continue-on-error: true`, `allow_failure: true`,
 `--passWithNoTests`, `set +e`, `--no-verify`, `HUSKY=0`, `--deselect`, `--testNamePattern`,
@@ -303,10 +310,12 @@ that the compiled host grammar exposes (for example, a `<script>` block in HTML)
 Confidence policy: `source-grep-test` is `low` telemetry and fires only when an assertion inspects
 the **text** of a read source file (substring/`includes`, regex/`toMatch`, or snapshot); reading a
 missing file or asserting a parsed property does not fire. `harness-edited` is `medium` on sensitive
-harness paths (CI workflows, `.gitlab-ci*`, pytest/tox/conftest, jest/vitest config) and `low`
+harness paths (CI workflows, `.gitlab-ci*`, `.claude/settings*.json`, `.codex/**`, `.cursor/**`,
+`.husky/**`, `.pre-commit-config.yaml`, pytest/tox/conftest, jest/vitest config) and `low`
 otherwise; `test-volume`, `near-duplicate-test`, `echo-test` and `mirror-implementation-test` are
 `low` telemetry, so the default `medium` gate hides them and excludes them from `--strip` removal
-candidates. Use `--min-confidence low` to see them, block on them, and allow their removal.
+candidates. Use `--min-confidence low` to see them, block on them, and pair it with
+`--strip-policy aggressive` to allow their removal.
 
 Each finding carries a `confidence` of `high`/`medium`/`low`. Line rules classify the added lines of
 the captured test bodies (comments stripped) against a **masked view**: the content of string
@@ -356,22 +365,24 @@ The fixed marker tables live in `src/rules.rs`:
 - `retry-added`: `@retry`, `@flaky`, `@pytest.mark.flaky`, `retries=`, `retry(`, `flaky(`, `@RepeatedTest`, `@Retry`, `--reruns`, `retryTimes`.
 - Assertion markers: `assert`, `expect(`, `expect (`, `.should`, `assertThat`, `assertEquals`, `assertEqual`, `assertTrue`, `assertFalse`, `assert_eq!`, `assert_ne!`, `assert!(`, `require.Equal`, `assert.Equal`, `Assert.Equal(`; body-only assertion extras: `Assert.`, `XCTAssert`, `t.Error`, `t.Fatal`, `require.`, `verify(`, `check(`, `EXPECT_`, `ASSERT_`, `REQUIRE(`, `CHECK(`, `TEST_ASSERT`, `Alcotest.`, `Expect.`, `pytest.raises(`, `assertRaises(`, `.toThrow`, `#[should_panic`.
 - Mock/nested-test markers: `mock.patch(`, `@patch(`, `jest.mock(`, `vi.mock(`, `sinon.stub(`, `mock.patch.object(`, `jest.spyOn(`, `MagicMock(`, `Mock(`; nested tests `it(`, `test(`, `describe(`, `suite(`, `context(`, `fit(`, `xit(`.
-- `incomplete-assertion` recognizes the complete matcher list in `src/rules.rs` (lines 292-331), including `.toBe(`, `.toEqual(`, `.toStrictEqual(`, `.toMatchSnapshot(`, `.toThrow`, `.resolves`, `.rejects`, `.not.to`, and the Testing Library matchers from `.toBeInTheDocument(` through `.toHaveValue(`.
+- `incomplete-assertion` recognizes the complete matcher list in `src/rules.rs` (`INCOMPLETE_ASSERTION_MATCHERS`), including `.toBe(`, `.toEqual(`, `.toStrictEqual(`, `.toMatchSnapshot(`, `.toThrow`, `.resolves`, `.rejects`, `.not.to`, and the Testing Library matchers from `.toBeInTheDocument(` through `.toHaveValue(`.
 - `source-grep-test`: source read callees include `read_to_string`, `read_text`, `readText`, `readFileSync`, `readFile`, `ReadFile`, `ReadAllText`, `readString`, `read_file`, `file_get_contents`, `include_str!`, `fs::read`, `File::open`, `File.read`, `contentsOfFile`, `fromFile`, `io.open`, `getText`, `ifstream`, `File.read!`, `$(cat `; text assertions include `.includes(`, `.contains(`, `.startsWith(`, `.endsWith(`, `.match(`, `.matches(`, `.toMatch(`, `.toContain(`, `assert_includes`, `assertIn(`, `assertContains(`, `strings.Contains(`, `re.search(`, `re.match(`, `re.findall(`, `.test(`, `=~`, `[[`, and the other markers in `SOURCE_TEXT_MARKERS`.
 - `gate-weakened`: `|| true`, `|| exit 0`, `continue-on-error: true`, `continue-on-error:true`, `allow_failure: true`, `allow_failure:true`, `--passWithNoTests`, `set +e`; anchored tokens `--no-verify`, `HUSKY=0`, `--deselect`, `--testNamePattern`, `--test-name-pattern`, `--test-name-pattern=`, `--ignore=`, and `disableAllHooks: true`.
 - `forced-success-exit`: `process.exit(0)`, `sys.exit(0)`, `os._exit(0)`, `process.exitCode = 0`, `process.exitCode=0`.
 - `assertion-lib-tampering`: assignments to `global.expect`, `expect = () => ...`, `assert.equal`, `AssertionError`, `report.outcome = "passed"`, and `session.exitstatus = 0`.
 - `coverage-threshold-lowered`: numeric decreases for `fail_under`, `minCoverage`, `coverageThreshold`, `branches`, `functions`, `lines`, `statements`.
-- `unreachable-assertion`: high-confidence assertions in literal-false blocks (`if false`, `if 0`, `while false`, Python `False`) or after an unconditional top-level `return`/`throw`/`raise`/`panic!`; it is AST/control-flow based, not a word-list rule.
+- `unreachable-assertion`: high-confidence assertions in literal-false blocks (`if false`, `if 0`, `while false`, Python `False`) or after an unconditional top-level `return` (bare or `return <expr>`)/`throw`/`raise`/`panic!`; it is a line/indentation heuristic over added lines, not an AST or control-flow analysis.
 
-`test-checker` also imports the shared `BDD_KEYWORDS` and `DIRECTIVE_PREFIXES` from `src/engine.rs` for comment justifications. Those lists are identical to `comment-checker`'s and include the expanded directive prefixes (`@ts-nocheck`, `golangci-lint:`, `nolint`, `fmt:`, `shellcheck`, `istanbul`, `gosec`, `staticcheck`, `tslint`, `stylelint`, `noinspection`, `pragma:`, `yaml-language-server`, `biome`, `sonar`, `codacy`); they only spare comment-line findings, never code assertions. Other rules use AST bodies, matcher strength, numeric thresholds, or diff spans rather than word lists.
+`test-checker` also imports the shared `BDD_KEYWORDS` and `DIRECTIVE_PREFIXES` from `src/engine.rs` for comment justifications. Those lists are identical to `comment-checker`'s and include the expanded directive prefixes (`@ts-nocheck`, `golangci-lint:`, `nolint`, `fmt:`, `shellcheck`, `istanbul`, `gosec`, `staticcheck`, `tslint`, `stylelint`, `noinspection`, `pragma:`, `yaml-language-server`, `biome`, `sonar`, `codacy`); they only spare comment-line findings, never code assertions, and word-like prefixes (`allow`, `deny`, `warn`, `forbid`, `biome`, `sonar`, `codacy`) require a non-alphanumeric, non-underscore boundary (`sonar`/`codacy` also require a `:` or `-` separator). Other rules use captured AST bodies, matcher strength, numeric thresholds, or diff spans rather than word lists.
 
 ## Allow-list / suppression
 
 - **BDD keywords** (`given`, `when`, `then`, `arrange`, `act`, `assert`, …) are allowed when the
   finding's line is exactly that keyword after a comment marker.
 - **Directives** (`noqa`, `ts-ignore`, `eslint-disable`, `clippy:`, `allow`, …) are allowed by
-  prefix match.
+  prefix match. Word-like prefixes (`allow`, `deny`, `warn`, `forbid`, `biome`, `sonar`, `codacy`)
+  require a non-alphanumeric, non-underscore boundary so prose such as `# warning:` or `# allowance`
+  is not spared; `sonar` and `codacy` also require a `:` or `-` separator.
 - **Neither acquits a code line.** Both rules apply only when the finding's text is a comment line,
   using the classifier the line rules already use. `allowed = compute()`, `warn!(…)`, and
   `deny_all()` merely start with a directive prefix, so their findings (including `no-assertion`)
@@ -420,8 +431,8 @@ The fixed marker tables live in `src/rules.rs`:
 
 ## Strip policy
 
-`--strip-policy` decides which confidence tiers the cleanup pass may remove on its own, in both
-`test-checker` and `comment-checker`:
+`--strip-policy` decides which cleanup-candidate rules the cleanup pass may remove on its own, in
+both `test-checker` and `comment-checker`:
 
 | Level | Removes | Use |
 |:--|:--|:--|
@@ -429,13 +440,20 @@ The fixed marker tables live in `src/rules.rs`:
 | `balanced` (default) | adds `duplicate-test` | proven problems plus audited heuristics |
 | `aggressive` | adds `no-assertion`, `near-duplicate-test`, `source-grep-test`, `echo-test`, `mirror-implementation-test` | explicit approval for lower-confidence cleanup candidates |
 
+Minimum policy per rule: `tautological-assertion` and `gutted-test` require `conservative`;
+`duplicate-test` requires `balanced`; `no-assertion`, `near-duplicate-test`, `source-grep-test`,
+`echo-test`, and `mirror-implementation-test` require `aggressive`. Other rules are never cleanup
+candidates, whatever their confidence. The policy also gates confidence (high under
+`conservative`, high/medium under `balanced`, all under `aggressive`).
+
 The `--min-confidence` floor applies before the policy: a finding below the floor is neither
-reported nor a removal candidate, whatever the policy. The ladder and the default are identical in
-both binaries: `balanced`. `comment-checker` targets
-low-tier residual prose, so it only removes that when a run asks for `aggressive` explicitly. An approval is still required: the policy
-narrows what a `remove` entry may remove, it never replaces the entry. `--propose` pairs with any
-level and prints the count and policy that `--strip` would apply, so the review happens before the
-run rather than after it.
+reported nor a removal candidate, whatever the policy. An approved candidate the policy disallows
+stays in the report as kept with a policy note naming the required `--strip-policy` level. The
+ladder and the default are identical in both binaries: `balanced`. `comment-checker` targets
+low-tier residual prose, so it only removes that when a run asks for `aggressive` explicitly. An
+approval is still required: the policy narrows what a `remove` entry may remove, it never replaces
+the entry. `--propose` pairs with any level and prints the count and policy that `--strip` would
+apply, so the review happens before the run rather than after it.
 
 ## Limits and false-positive risks
 
@@ -446,14 +464,15 @@ run rather than after it.
   budget counts parser operations rather than wall-clock time, so identical bytes always reach the
   same analyze-or-skip decision regardless of machine load. Neither path is a silent pass, and only
   a genuinely clean run prints `Success`.
-- **Harness edits always report.** On a sensitive harness path, an added non-blank line yields
+- **Harness edits always report.** On a sensitive harness path (CI workflows, agent/hook configs,
+  git hooks, pytest/tox/conftest, jest/vitest config), an added non-blank line yields
   `harness-edited` at `medium`, so routine CI/workflow edits block until the agent justifies them.
 - **Rules are textual.** Body line rules run on comment-stripped lines against the masked view
   (string literals blanked - see above), but comment-based rules (`commented-out-test`) read the
-  original text, harness-file lines are matched raw (no parser runs
-  there), and a language with no body query is never masked because no body rule can fire in it.
-  Separately, several markers are substrings: a test name or message containing a marker-like
-  phrase can be flagged.
+  original text, harness-file lines are matched without a parser (gate markers run on code-only
+  text with string contents blanked and trailing comments trimmed), and a language with no body
+  query is never masked because no body rule can fire in it. Separately, several markers are
+  substrings: a test name or message containing a marker-like phrase can be flagged.
 - **Body rules need a captured test body.** A test framework whose body is not captured by the 21
   language queries yields no body findings, only `commented-out-test`.
 - **Deletion findings point at line 1.** On the edit-diff path, `test-removed`, `gutted-test`, and
