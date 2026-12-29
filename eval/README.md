@@ -84,14 +84,21 @@ the guard keeps every genuine deletion High.
 `eval/build_secondary_corpus.py` samples real test-file changes from three OSS applications so a
 line-rule change can be measured on code this project does not own. It shares `replay.py`'s payload
 shape: `Write` carries the committed content, and `Edit` carries the parent content as `old_string`
-and the committed content as `new_string`. There are no truth labels, so the hit counts below are a
-precision sample, not TP/FP rates.
+and the committed content as `new_string`. `eval/secondary-truth.json` labels the 60 fd `Write`
+payloads: all 60 expect no finding (`null`), because none of the 54 `tests/tests.rs` commits adds
+more than 4 test declarations, below the `test-volume` threshold of >10. The current detector's
+`test-volume`, `conditional-assertion`, and `no-assertion` hits on fd are false positives; the
+measured overall precision is 0/216 (0.0%). Keys are `sha256(kind|path|old|new)[:16]` of the
+payload (`old=""` for `Write`), matching `guard_thresholds.py`. `measure --truth` (defaulting to
+that file when present) adds a `labeled truth` table with per-rule hits, TP, FP and precision plus
+overall precision, and puts the same stats under `truth` in `--json`. Other repos and Edit payloads
+remain unlabelled.
 
-Only `eval/secondary-manifest.json` is tracked. It records each repository's URL, license, clone
-mode, HEAD, the commit SHA and path of every payload, the payload kind, the skip counts, and the
-expected counts. The payloads embed third-party source, so they are written to
-`$TMPDIR/opencode/corpus-src` (or `--scratch`), never to this checkout; `build` refuses a `--dump`
-path inside the checkout.
+Both `eval/secondary-manifest.json` and `eval/secondary-truth.json` are tracked. The manifest
+records each repository's URL, license, clone mode, HEAD, the commit SHA and path of every payload,
+the payload kind, the skip counts, and the expected counts. The payloads embed third-party source,
+so they are written to `$TMPDIR/opencode/corpus-src` (or `--scratch`), never to this checkout;
+`build` refuses a `--dump` path inside the checkout.
 
 ### Sources
 
@@ -182,15 +189,16 @@ cal.diy (`calcom/cal.diy`):
 
 ### FP suspects
 
-No truth labels exist. These are the rules whose hit volume on test-adding payloads is high enough
-to check by hand first; they are suspects, not labelled false positives. The `test-adding` tag is
-itself a heuristic: a commit is tagged when the committed file has more test declarations than its
-parent (`def test_`, `fn test`, `test(`/`it(`/`describe(`).
+Only the fd `Write` payloads are labelled; netbox, cal.diy and all Edit payloads remain unlabelled.
+These are the rules whose hit volume on unlabelled test-adding payloads is high enough to check by
+hand first; they are suspects, not labelled false positives. The `test-adding` tag is itself a
+heuristic: a commit is tagged when the committed file has more test declarations than its parent
+(`def test_`, `fn test`, `test(`/`it(`/`describe(`).
 
-- **`incomplete-assertion` (fd: 177 hits, 175 on Write)** - Rust `Result::expect("...")` matches the
-  JavaScript `expect(` matcher. Sample: `tests/tests.rs:1132`
-  `.expect("Failed to create broken symlink.")`. This is a Rust/JS matcher collision, not a
-  weakened assertion, and it accounts for most fd `Write` exit-2 results.
+- **`incomplete-assertion` (historical: fd 177 hits, 175 on Write in the pre-language-gating 485e149
+  table)** - Rust `Result::expect("...")` matched the JavaScript `expect(` matcher. The current
+  classifier is gated to JavaScript/TypeScript/TSX, so it no longer fires on fd `.rs` payloads; the
+  current labelled fd hits are `conditional-assertion`, `no-assertion`, and `test-volume`.
 - **`duplicate-test` (netbox: 1,295 hits, 1,294 on Write)** - the signature is the whole test body
   keyed per file with no class scope, so identical bodies repeated across `TestCase` classes count.
   Sample: `test_export_objects_anonymous` in `netbox/extras/tests/test_views.py` at lines 484 and
@@ -207,8 +215,8 @@ parent (`def test_`, `fn test`, `test(`/`it(`/`describe(`).
 ### Caveats
 
 - **fd** - low diversity: `tests/tests.rs` supplies 54 of 60 changed files. The corpus is Write-heavy
-  noise from JS-oriented matchers applied to Rust (`incomplete-assertion`, `conditional-assertion`).
-  Only one fd `Edit` payload exits 2.
+  noise (`conditional-assertion`, `no-assertion`, `test-volume`; the historical pre-gating table
+  also shows `incomplete-assertion`). Only one fd `Edit` payload exits 2.
 - **netbox** - only `test_*.py` is sampled; 120 payloads span 41 commits and 35 files. Two test files
   added in their commit are skipped because an `Edit` needs both sides. Large files push p95 to
   347.71 ms, over the 15 ms warning target.
