@@ -8,9 +8,10 @@ the recipe emits the same two payloads `replay.py` uses:
 * `Write` - the committed file content as `content`.
 * `Edit` - the parent content as `old_string` and the committed content as `new_string`.
 
-Only the manifest (`eval/secondary-manifest.json`) is tracked: it records the repository, the commit
-SHA, the file path, and the payload kind for every entry. The payloads themselves embed third-party
-source and stay in the scratch directory (`$TMPDIR/opencode/corpus-src`), never in this checkout.
+The manifest (`eval/secondary-manifest.json`) and truth labels (`eval/secondary-truth.json`) are
+tracked: the manifest records the repository, the commit SHA, the file path, and the payload kind
+for every entry. The payloads themselves embed third-party source and stay in the scratch directory
+(`$TMPDIR/opencode/corpus-src`), never in this checkout.
 
 Commands:
 
@@ -30,9 +31,9 @@ labelled write payloads.
 clone's HEAD. `build` and `measure` reproduce exactly what the manifest records.
 
 The selection filters follow each repository's history shape. `fd` keeps `tests/**.rs`, `netbox`
-keeps only `test_*.py`, and `cal.diy` drops generated Playwright and Prisma artifacts. A file whose
-content cannot be read on both sides (added, deleted, binary, oversized) is skipped and counted in
-the manifest, so the expected counts stay auditable.
+keeps only `test_*.py`, and `cal.diy` drops generated Playwright and Prisma artifacts. Missing blobs
+(added or deleted files) and unreadable blobs (undecodable, oversized, or binary) are skipped as
+separate reasons and counted in the manifest, so the expected counts stay auditable.
 """
 
 from __future__ import annotations
@@ -263,13 +264,15 @@ def select_repo(spec: RepoSpec, repo: Path) -> dict:
             continue
         if path.rsplit(".", 1)[-1] not in EXTENSIONS:
             continue
-        new = decode(blob(repo, commit, path))
-        old = decode(blob(repo, f"{commit}^", path))
+        new_blob = blob(repo, commit, path)
+        old_blob = blob(repo, f"{commit}^", path)
+        new = decode(new_blob)
+        old = decode(old_blob)
         if new is None:
-            skipped["deleted_in_commit" if old is not None else "unreadable_new"] += 1
+            skipped["unreadable_new" if new_blob is not None else "deleted_in_commit"] += 1
             continue
         if old is None:
-            skipped["added_in_commit" if new is not None else "unreadable_parent"] += 1
+            skipped["unreadable_parent" if old_blob is not None else "added_in_commit"] += 1
             continue
         payloads.append({"kind": "write", "commit": commit, "path": path})
         payloads.append({"kind": "edit", "commit": commit, "path": path})
@@ -341,6 +344,35 @@ def load_manifest(path: Path) -> dict:
             f"build_secondary_corpus: {path} is not a schema {MANIFEST_SCHEMA} manifest"
         )
     return data
+
+
+def load_truth(path: Path) -> dict[str, dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"{path}: cannot read truth file: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
+        raise ValueError(f"{path}: truth must be an object with a cases list")
+    cases: dict[str, dict] = {}
+    for index, case in enumerate(data["cases"]):
+        if not isinstance(case, dict):
+            raise ValueError(f"{path}: cases[{index}] is not an object")
+        key = case.get("key")
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"{path}: cases[{index}] key must be a non-empty string")
+        if key in cases:
+            raise ValueError(f"{path}: duplicate truth key {key}")
+        if case.get("kind") != "write":
+            raise ValueError(f"{path}: case {key} kind must be write")
+        path_value = case.get("path")
+        if not isinstance(path_value, str) or not path_value:
+            raise ValueError(f"{path}: case {key} path must be a non-empty string")
+        if "expected" not in case or not (
+            case["expected"] is None or isinstance(case["expected"], str)
+        ):
+            raise ValueError(f"{path}: case {key} expected must be null or a string")
+        cases[key] = case
+    return cases
 
 
 def write_manifest(path: Path, repos: list[dict]) -> None:
@@ -435,10 +467,11 @@ def run_measure(args: argparse.Namespace) -> int:
         truth_path = DEFAULT_TRUTH
     truth_cases = {}
     if truth_path is not None:
-        truth_data = json.loads(truth_path.read_text(encoding="utf-8"))
-        truth_cases = {
-            case["key"]: case for case in truth_data["cases"] if case.get("kind") == "write"
-        }
+        try:
+            truth_cases = load_truth(truth_path)
+        except ValueError as error:
+            print(f"build_secondary_corpus: {error}", file=sys.stderr)
+            return 2
     truth_seen: set[str] = set()
     truth_hits: collections.Counter[str] = collections.Counter()
     truth_tp: collections.Counter[str] = collections.Counter()
@@ -475,6 +508,15 @@ def run_measure(args: argparse.Namespace) -> int:
                 capture_output=True,
                 check=False,
             )
+            if process.returncode not in (0, 2):
+                message = (process.stderr or process.stdout).decode(errors="replace").strip()
+                print(
+                    f"build_secondary_corpus: {entry['repo']} {entry['kind']} "
+                    f"{entry['commit']}:{entry['path']} exited {process.returncode}"
+                    + (f": {message}" if message else ""),
+                    file=sys.stderr,
+                )
+                return 2
             samples.append((time.perf_counter() - start) * 1000.0)
             exits[process.returncode] += 1
             text = (process.stderr or process.stdout).decode()
@@ -488,6 +530,16 @@ def run_measure(args: argparse.Namespace) -> int:
                 key = payload_key(entry["kind"], entry["path"], payload)
                 truth_case = truth_cases.get(key)
                 if truth_case is not None:
+                    if (
+                        truth_case.get("kind") != entry["kind"]
+                        or truth_case.get("path") != entry["path"]
+                    ):
+                        print(
+                            f"build_secondary_corpus: truth case {key} kind/path does not match "
+                            f"{entry['kind']} {entry['path']}",
+                            file=sys.stderr,
+                        )
+                        return 2
                     truth_seen.add(key)
                     expected = truth_case.get("expected")
                     for rule in found:

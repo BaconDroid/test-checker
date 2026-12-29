@@ -1,59 +1,59 @@
 {
-  "note": "Truth labels for the 60 fd (sharkdp/fd) write payloads in eval/secondary-manifest.json. All 54 tests/tests.rs writes expect test-volume (more than 10 test declarations); conditional-assertion on platform cfg guards and no-assertion on the panic-checking test_invalid_cwd are false positives, as are incomplete-assertion hits from Rust Result::expect(\"...\") matching the JS expect( matcher. All 6 tests/testenv/mod.rs writes expect null (no finding). Keys are sha256(kind|path|old|new)[:16] of the write payload (old=\"\"); regenerate if the manifest changes.",
+  "note": "Truth labels for the 60 fd (sharkdp/fd) write payloads in eval/secondary-manifest.json. All 60 write payloads expect no finding (null): none of the 54 tests/tests.rs commits adds more than 4 test declarations, below the test-volume threshold of >10, so the current test-volume, conditional-assertion, and no-assertion hits are false positives. Keys are sha256(kind|path|old|new)[:16] of the write payload (old=\"\"); regenerate if the manifest changes.",
   "cases": [
     {
       "key": "697962caeea1a770",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "335516e18ba62b39",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "1603393785d72f21",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "af33e407b73f4717",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "22befbce32659dd3",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "d19097b25ad615a6",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "2e30834d9e914d64",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "24a948a129b181c5",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "036e71ec8797cd3d",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "646a319f2d23f624",
@@ -65,133 +65,133 @@
       "key": "3ed306567398fd08",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "856d8a101833f6e8",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "34997243ebb7dc34",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "d2f5ee615a6dc172",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "a10cf275fddec7e7",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "cab61310473e5c62",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "fc752453fc8091a0",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "d94b4a7d03b6849f",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "66ac2e7e3b016bc2",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "c50f14688d9a8bfd",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "2cfa0f6375dd41c6",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "332f707e9bd335cb",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "38732650a41ce9f9",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "ebd7b72ce07112f0",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "67ecf411763cdb1b",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "221bc2417e9e2b2a",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "4162af4fca92d081",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "57c6e337c038e830",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "9d820d47dd0b1829",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "4ee097e8d256011b",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "c3119858b967e47f",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "750ca783f61350d6",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "6d8ee7dcc2592d2a",
@@ -203,37 +203,37 @@
       "key": "d6d37b4d655adb7a",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "fe7d24d9b313bd86",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "02a9a79bb7789199",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "ed0c26a1399820ad",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "e67cc634f0ff6456",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "db01bd63b62e95aa",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "d562a8aab0003e08",
@@ -245,19 +245,19 @@
       "key": "bc78f4f79e9e01c7",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "ba552c51d9bf41c9",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "be9fd37e3038b647",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "4111e6aaa3d59333",
@@ -269,31 +269,31 @@
       "key": "30eb4019110a5b95",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "22a9ad7347d8a7c1",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "694d779c03c1b0a0",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "96637e60e33962d9",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "161eed8e0e9a81bb",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "109b2251db128f88",
@@ -305,49 +305,49 @@
       "key": "affe60c226a22217",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "b76cbe9db0df9cd7",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "1f21ab13fac45ad5",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "79d38075753d4914",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "02e037671d2c7599",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "ba5750d39dad512f",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "043c3143c981cbbc",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "6c1fa02070e7c9a9",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     },
     {
       "key": "bc64d082d6daff44",
@@ -359,7 +359,7 @@
       "key": "553a50f7bbec851e",
       "kind": "write",
       "path": "tests/tests.rs",
-      "expected": "test-volume"
+      "expected": null
     }
   ]
 }
