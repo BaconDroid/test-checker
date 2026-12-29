@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build, regenerate, and measure the secondary eval corpus from three OSS repositories.
 
-The corpus is a precision sample of real test-file changes, not a labelled truth set. For each
-selected commit that modifies a test file, the recipe emits the same two payloads `replay.py` uses:
+The corpus is a precision sample of real test-file changes; a slice of write payloads is labelled
+in `eval/secondary-truth.json` for precision. For each selected commit that modifies a test file,
+the recipe emits the same two payloads `replay.py` uses:
 
 * `Write` - the committed file content as `content`.
 * `Edit` - the parent content as `old_string` and the committed content as `new_string`.
@@ -21,6 +22,9 @@ Commands:
 
     # Replay every payload through a binary and report hit/exit/latency distributions.
     python3 eval/build_secondary_corpus.py measure --binary target/release/test-checker
+
+`measure --truth` (default `eval/secondary-truth.json` when present) also reports precision on
+labelled write payloads.
 
 `select` is deliberately not reproducible over time: it picks the newest qualifying commits at the
 clone's HEAD. `build` and `measure` reproduce exactly what the manifest records.
@@ -48,9 +52,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import replay
+from guard_thresholds import payload_key
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MANIFEST = ROOT / "eval" / "secondary-manifest.json"
+DEFAULT_TRUTH = ROOT / "eval" / "secondary-truth.json"
 DEFAULT_SCRATCH = Path(os.environ.get("TMPDIR", "/tmp")) / "opencode" / "corpus-src"
 MANIFEST_SCHEMA = 1
 MAX_BLOB_BYTES = 1024 * 1024
@@ -419,6 +425,24 @@ def p95(samples: list[float]) -> float:
 def run_measure(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
     scratch = Path(args.scratch).expanduser()
+    truth_path = None
+    if args.truth:
+        truth_path = Path(args.truth).expanduser()
+        if not truth_path.is_file():
+            print(f"build_secondary_corpus: truth file not found: {truth_path}", file=sys.stderr)
+            return 2
+    elif DEFAULT_TRUTH.is_file():
+        truth_path = DEFAULT_TRUTH
+    truth_cases = {}
+    if truth_path is not None:
+        truth_data = json.loads(truth_path.read_text(encoding="utf-8"))
+        truth_cases = {
+            case["key"]: case for case in truth_data["cases"] if case.get("kind") == "write"
+        }
+    truth_seen: set[str] = set()
+    truth_hits: collections.Counter[str] = collections.Counter()
+    truth_tp: collections.Counter[str] = collections.Counter()
+    truth_fp: collections.Counter[str] = collections.Counter()
     rows = []
     for repo_record in manifest["repos"]:
         repo = checkout_from_manifest(repo_record, scratch)
@@ -460,6 +484,18 @@ def run_measure(args: argparse.Namespace) -> int:
             kind_exits[entry["kind"]][process.returncode] += 1
             if adding:
                 adding_rules.update(found)
+            if truth_cases and entry["kind"] == "write":
+                key = payload_key(entry["kind"], entry["path"], payload)
+                truth_case = truth_cases.get(key)
+                if truth_case is not None:
+                    truth_seen.add(key)
+                    expected = truth_case.get("expected")
+                    for rule in found:
+                        truth_hits[rule] += 1
+                        if rule == expected:
+                            truth_tp[rule] += 1
+                        else:
+                            truth_fp[rule] += 1
         rows.append(
             {
                 "key": repo_record["key"],
@@ -483,6 +519,59 @@ def run_measure(args: argparse.Namespace) -> int:
                 "p50_ms": round(statistics.median(samples), 2) if samples else 0.0,
             }
         )
+
+    truth_stats: dict[str, object] | None = None
+    truth_summary: tuple[int, int, int, int, int, str] | None = None
+    truth_rule_rows: list[tuple[str, int, int, int, str]] = []
+    if truth_path is not None:
+        missing = sorted(set(truth_cases) - truth_seen)
+        if missing:
+            print(
+                "warning: truth keys absent from the secondary corpus: " + ", ".join(missing),
+                file=sys.stderr,
+            )
+        rule_names = sorted(
+            set(truth_hits)
+            | {case["expected"] for case in truth_cases.values() if case.get("expected")}
+        )
+        rule_stats = {}
+        for rule in rule_names:
+            hits = truth_hits[rule]
+            tp = truth_tp[rule]
+            precision = tp / hits if hits else None
+            precision_text = (
+                f"{precision * 100:.1f}%" if precision is not None else "n/a"
+            )
+            rule_stats[rule] = {
+                "hits": hits,
+                "tp": tp,
+                "fp": truth_fp[rule],
+                "precision": precision,
+            }
+            truth_rule_rows.append((rule, hits, tp, truth_fp[rule], precision_text))
+        truth_rule_rows.sort(key=lambda item: (-item[1], item[0]))
+        total_hits = sum(truth_hits.values())
+        total_tp = sum(truth_tp.values())
+        total_fp = sum(truth_fp.values())
+        precision = total_tp / total_hits if total_hits else None
+        truth_summary = (
+            len(truth_cases),
+            len(truth_seen),
+            total_hits,
+            total_tp,
+            total_fp,
+            f"{precision * 100:.1f}%" if precision is not None else "n/a",
+        )
+        truth_stats = {
+            "cases": len(truth_cases),
+            "labelled_payloads": len(truth_seen),
+            "hits": total_hits,
+            "tp": total_tp,
+            "fp": total_fp,
+            "precision": precision,
+            "missing_keys": missing,
+            "rules": rule_stats,
+        }
 
     print(
         "| repo | payloads | write | edit | exit 0 | exit 1 | exit 2 "
@@ -512,8 +601,24 @@ def run_measure(args: argparse.Namespace) -> int:
                 f"| {row['adding_rules'].get(rule, 0)} |"
             )
 
+    if truth_summary is not None:
+        cases, labelled, total_hits, total_tp, total_fp, overall_precision = truth_summary
+        print("\nlabeled truth:")
+        print(
+            f"labelled write payloads: {labelled}/{cases}; overall precision: "
+            f"{total_tp}/{total_hits} ({overall_precision})"
+        )
+        print("| rule | hits | TP | FP | precision |")
+        print("|:--|--:|--:|--:|--:|")
+        for rule, hits, tp, fp, precision in truth_rule_rows:
+            print(f"| {rule} | {hits} | {tp} | {fp} | {precision} |")
+        print(f"| **overall** | {total_hits} | {total_tp} | {total_fp} | {overall_precision} |")
+
     if args.json:
-        Path(args.json).write_text(json.dumps({"repos": rows}, indent=2) + "\n", encoding="utf-8")
+        output: dict[str, object] = {"repos": rows}
+        if truth_stats is not None:
+            output["truth"] = truth_stats
+        Path(args.json).write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
         print(f"\nwrote {args.json}")
     return 0
 
@@ -542,6 +647,11 @@ def main() -> int:
     measure.add_argument("--binary", default=str(ROOT / "target" / "release" / "test-checker"))
     measure.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
     measure.add_argument("--scratch", default=str(DEFAULT_SCRATCH))
+    measure.add_argument(
+        "--truth",
+        help="JSON with cases[].key and cases[].expected for labelled write payloads "
+        "(default: eval/secondary-truth.json when present)",
+    )
     measure.add_argument("--json", help="write the per-repo statistics as JSON")
     measure.set_defaults(func=run_measure)
 

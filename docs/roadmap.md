@@ -15,7 +15,7 @@ Misfires found by the secondary corpus (`eval/README.md`).
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| A5 | Matcher coverage: add testing-library matchers as the corpus surfaces them; the JS matcher set is gated per language (see `src/rules.rs`). Needs D1's labels: unlabelled, the corpus shows hits, not misfires. | later |
+| A5 | Matcher coverage: add testing-library matchers as the corpus surfaces them; the JS matcher set is gated per language (see `src/rules.rs`). The labelled fd write subset (`eval/secondary-truth.json`) covers fd only; the rest of the corpus is still unlabelled. | later |
 
 ## Block B - Cleanup-pass safety
 
@@ -31,7 +31,6 @@ Misfires found by the secondary corpus (`eval/README.md`).
 
 | # | Item | Status |
 |:-:|:-----|:------|
-| D1 | Truth labels for a slice of the secondary corpus, so precision stops being a hit-rate estimate. The 350 manifest payloads carry only `{kind, commit, path}`; `build_secondary_corpus.py` calls the corpus "not a labelled truth set" and `measure` reports hits per rule, not precision. Scope: label one repo's `write` payloads, reusing the primary corpus's `expected` field and the `eval/replay_removal_truth.json` shape (`{note, cases:[{key,kind,path}]}`). | next |
 | D2 | Differential oracle against an independent test-smell implementation, gated on the "reference flags, we spare" group only. No trusted peer exists yet. | later |
 
 ## Block E - Infrastructure

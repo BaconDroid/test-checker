@@ -84,8 +84,12 @@ the guard keeps every genuine deletion High.
 `eval/build_secondary_corpus.py` samples real test-file changes from three OSS applications so a
 line-rule change can be measured on code this project does not own. It shares `replay.py`'s payload
 shape: `Write` carries the committed content, and `Edit` carries the parent content as `old_string`
-and the committed content as `new_string`. There are no truth labels, so the hit counts below are a
-precision sample, not TP/FP rates.
+and the committed content as `new_string`. `eval/secondary-truth.json` labels the 60 fd `Write`
+payloads: 54 `tests/tests.rs` writes expect `test-volume`, and 6 `tests/testenv/mod.rs` writes
+expect no finding (`null`). Keys are `sha256(kind|path|old|new)[:16]` of the payload (`old=""` for
+`Write`), matching `guard_thresholds.py`. `measure --truth` (defaulting to that file when present)
+adds a `labeled truth` table with per-rule hits, TP, FP and precision plus overall precision, and
+puts the same stats under `truth` in `--json`. Other repos and Edit payloads remain unlabelled.
 
 Only `eval/secondary-manifest.json` is tracked. It records each repository's URL, license, clone
 mode, HEAD, the commit SHA and path of every payload, the payload kind, the skip counts, and the
@@ -182,15 +186,17 @@ cal.diy (`calcom/cal.diy`):
 
 ### FP suspects
 
-No truth labels exist. These are the rules whose hit volume on test-adding payloads is high enough
-to check by hand first; they are suspects, not labelled false positives. The `test-adding` tag is
-itself a heuristic: a commit is tagged when the committed file has more test declarations than its
-parent (`def test_`, `fn test`, `test(`/`it(`/`describe(`).
+Only the fd `Write` payloads are labelled; netbox, cal.diy and all Edit payloads remain unlabelled.
+These are the rules whose hit volume on unlabelled test-adding payloads is high enough to check by
+hand first; they are suspects, not labelled false positives. The `test-adding` tag is itself a
+heuristic: a commit is tagged when the committed file has more test declarations than its parent
+(`def test_`, `fn test`, `test(`/`it(`/`describe(`).
 
 - **`incomplete-assertion` (fd: 177 hits, 175 on Write)** - Rust `Result::expect("...")` matches the
   JavaScript `expect(` matcher. Sample: `tests/tests.rs:1132`
   `.expect("Failed to create broken symlink.")`. This is a Rust/JS matcher collision, not a
-  weakened assertion, and it accounts for most fd `Write` exit-2 results.
+  weakened assertion, and it accounts for most fd `Write` exit-2 results. The fd `Write` labels
+  confirm it as a false positive.
 - **`duplicate-test` (netbox: 1,295 hits, 1,294 on Write)** - the signature is the whole test body
   keyed per file with no class scope, so identical bodies repeated across `TestCase` classes count.
   Sample: `test_export_objects_anonymous` in `netbox/extras/tests/test_views.py` at lines 484 and
