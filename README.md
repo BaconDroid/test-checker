@@ -425,9 +425,9 @@ The fixed marker tables live in `src/rules.rs`:
 
 | Level | Removes | Use |
 |:--|:--|:--|
-| `conservative` | high confidence only | proven structural problems; the safest default for a legacy tree |
-| `balanced` (default) | high and medium | proven problems plus audited heuristics |
-| `aggressive` | everything flagged, including low confidence | a bulk dump you are ready to review |
+| `conservative` | `tautological-assertion`, `gutted-test` | proven structural problems; the safest default for a legacy tree |
+| `balanced` (default) | adds `duplicate-test` | proven problems plus audited heuristics |
+| `aggressive` | adds `no-assertion`, `near-duplicate-test`, `source-grep-test`, `echo-test`, `mirror-implementation-test` | explicit approval for lower-confidence cleanup candidates |
 
 The `--min-confidence` floor applies before the policy: a finding below the floor is neither
 reported nor a removal candidate, whatever the policy. The ladder and the default are identical in

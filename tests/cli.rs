@@ -429,7 +429,16 @@ fn cli_given_strip_removes_the_whole_block_including_decorators() -> std::io::Re
     let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
-    let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+    let output = run_checker(
+        &input,
+        &[
+            "--strip",
+            "--strip-policy",
+            "aggressive",
+            "--min-confidence",
+            "low",
+        ],
+    )?;
 
     // then: the decorator line is part of the removed span, and test_b is untouched
     let stderr = String::from_utf8_lossy(&output.stderr);

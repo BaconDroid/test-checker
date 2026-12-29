@@ -48,6 +48,20 @@ impl StripPolicy {
             Self::Conservative => matches!(confidence, Confidence::High),
         }
     }
+
+    #[must_use]
+    pub(crate) fn allows_rule(self, rule: &str) -> bool {
+        match rule {
+            "tautological-assertion" | "gutted-test" => true,
+            "duplicate-test" => self != Self::Conservative,
+            "no-assertion"
+            | "near-duplicate-test"
+            | "source-grep-test"
+            | "echo-test"
+            | "mirror-implementation-test" => self == Self::Aggressive,
+            _ => false,
+        }
+    }
 }
 
 /// Environment variable that sets the minimum confidence when no valid `--min-confidence` is given.

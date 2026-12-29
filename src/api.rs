@@ -634,7 +634,8 @@ fn strip_report(
     for candidate in &candidates {
         let approved = !blocked
             && suppression_config.removable(match_path, &candidate.rule)
-            && policy.allows(candidate.confidence);
+            && policy.allows(candidate.confidence)
+            && policy.allows_rule(&candidate.rule);
         let span = enclosing_span(spans, candidate.line_number);
         let name = span
             .and_then(|span| span.name.clone())
@@ -662,9 +663,10 @@ fn strip_report(
     let approved_without_file = !blocked
         && !propose
         && target.is_none()
-        && candidates
-            .iter()
-            .any(|candidate| suppression_config.removable(match_path, &candidate.rule));
+        && candidates.iter().any(|candidate| {
+            suppression_config.removable(match_path, &candidate.rule)
+                && policy.allows_rule(&candidate.rule)
+        });
     if !propose
         && let (Some(target), Some(content)) = (target, content)
         && !removable_spans.is_empty()
