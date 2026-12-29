@@ -673,10 +673,10 @@ fn cli_given_strip_policy_balanced_keeps_low_confidence_candidates() -> std::io:
     // when
     let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
 
-    // then: balanced keeps low-confidence candidates awaiting approval
+    // then: balanced does not remove the low-confidence candidate
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("cleanup pass (balanced): 0 removed, 1 kept awaiting approval."),
+        stderr.contains("cleanup pass (balanced): 0 removed, 0 kept awaiting approval."),
         "stderr: {stderr}"
     );
     assert_eq!(

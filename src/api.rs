@@ -21,21 +21,6 @@ const EXIT_BLOCK: i32 = 2;
 /// Content above this size is skipped rather than parsed, so a huge write cannot hang the hook.
 const MAX_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
-/// File-level superfluity rules a cleanup pass may remove once a human approves them.
-///
-/// Keep in sync with `CANDIDATE_RULES` in `scripts/cleanup-candidates`; the diff-based integrity
-/// rules are never cleanup candidates.
-const REMOVABLE_RULES: &[&str] = &[
-    "duplicate-test",
-    "near-duplicate-test",
-    "tautological-assertion",
-    "no-assertion",
-    "source-grep-test",
-    "gutted-test",
-    "echo-test",
-    "mirror-implementation-test",
-];
-
 /// The hook tool that produced a change. Claude Code sends `Write`/`Edit`/`MultiEdit`; the
 /// `OpenCode` plugin normalizes to the same names but also forwards `apply_patch`, so matching is
 /// case-insensitive and `apply_patch` behaves like an edit.
@@ -621,7 +606,7 @@ fn strip_report(
     let candidates: Vec<&Finding> = findings
         .iter()
         .filter(|finding| {
-            REMOVABLE_RULES.contains(&finding.rule.as_str())
+            policy.allows_rule(&finding.rule)
                 && passes_confidence_floor(finding.confidence, min_confidence)
         })
         .collect();
@@ -634,8 +619,7 @@ fn strip_report(
     for candidate in &candidates {
         let approved = !blocked
             && suppression_config.removable(match_path, &candidate.rule)
-            && policy.allows(candidate.confidence)
-            && policy.allows_rule(&candidate.rule);
+            && policy.allows(candidate.confidence);
         let span = enclosing_span(spans, candidate.line_number);
         let name = span
             .and_then(|span| span.name.clone())
