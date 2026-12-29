@@ -166,7 +166,14 @@ pub(crate) const EXTENSION_TEST_NAME_RULES: &[ExtensionTestNameRule] = &[Extensi
     filename_suffixes: &["test"],
 }];
 
-pub(crate) const HARNESS_PATH_SUBSTRINGS: &[&str] = &[".github/workflows/", ".gitlab-ci"];
+pub(crate) const HARNESS_PATH_SUBSTRINGS: &[&str] = &[
+    ".github/workflows/",
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/",
+];
 
 pub(crate) const HARNESS_BASENAMES: &[&str] = &[
     "pytest.ini",
@@ -177,6 +184,7 @@ pub(crate) const HARNESS_BASENAMES: &[&str] = &[
     "package.json",
     "makefile",
     "codecov.yml",
+    ".pre-commit-config.yaml",
 ];
 
 pub(crate) const HARNESS_FILENAME_PREFIXES: &[&str] =
@@ -184,7 +192,12 @@ pub(crate) const HARNESS_FILENAME_PREFIXES: &[&str] =
 
 pub(crate) const SENSITIVE_HARNESS_PATH_SUBSTRINGS: &[&str] = HARNESS_PATH_SUBSTRINGS;
 
-pub(crate) const SENSITIVE_HARNESS_BASENAMES: &[&str] = &["pytest.ini", "tox.ini", "conftest.py"];
+pub(crate) const SENSITIVE_HARNESS_BASENAMES: &[&str] = &[
+    "pytest.ini",
+    "tox.ini",
+    "conftest.py",
+    ".pre-commit-config.yaml",
+];
 
 pub(crate) const SENSITIVE_HARNESS_FILENAME_PREFIXES: &[&str] = &["jest.config", "vitest.config"];
 
@@ -246,9 +259,10 @@ pub fn is_harness_path(file_path: &str) -> bool {
 
 /// Harness paths whose edit directly decides what CI runs.
 ///
-/// The sensitive subset of [`is_harness_path`]: CI workflows and the runner's own pytest/tox/
-/// conftest or jest/vitest configuration. Per policy D29 a finding on one of these clears the
-/// Medium bar, while every other harness file (`package.json`, `codecov.yml`, `makefile`, …) stays
+/// The sensitive subset of [`is_harness_path`]: CI workflows, agent/hook configs (`.claude`,
+/// `.codex`, `.cursor`), git hooks (`.husky`, `.pre-commit-config.yaml`), and the runner's own
+/// pytest/tox/conftest or jest/vitest configuration. Per policy D29 a finding on one of these clears
+/// the Medium bar, while every other harness file (`package.json`, `codecov.yml`, `makefile`, …) stays
 /// Low telemetry. [`is_harness_path`] remains the outer gate; this narrows within it.
 #[must_use]
 pub(crate) fn is_sensitive_harness_path(file_path: &str) -> bool {
@@ -411,6 +425,12 @@ mod tests {
         assert!(is_harness_path(".github/workflows/ci.yml"));
         assert!(is_harness_path("package.json"));
         assert!(is_harness_path("jest.config.js"));
+        assert!(is_harness_path(".claude/settings.json"));
+        assert!(is_harness_path(".claude/settings.local.json"));
+        assert!(is_harness_path(".codex/config.toml"));
+        assert!(is_harness_path(".cursor/mcp.json"));
+        assert!(is_harness_path(".husky/pre-commit"));
+        assert!(is_harness_path(".pre-commit-config.yaml"));
         assert!(!is_harness_path("src/app.py"));
     }
 
@@ -424,6 +444,11 @@ mod tests {
         assert!(is_sensitive_harness_path(".gitlab-ci.yml"));
         assert!(is_sensitive_harness_path("jest.config.js"));
         assert!(is_sensitive_harness_path("vitest.config.ts"));
+        assert!(is_sensitive_harness_path(".claude/settings.json"));
+        assert!(is_sensitive_harness_path(".codex/config.toml"));
+        assert!(is_sensitive_harness_path(".cursor/mcp.json"));
+        assert!(is_sensitive_harness_path(".husky/pre-commit"));
+        assert!(is_sensitive_harness_path(".pre-commit-config.yaml"));
     }
 
     #[test]

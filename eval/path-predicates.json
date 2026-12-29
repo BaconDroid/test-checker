@@ -79,7 +79,8 @@
     "pyproject.toml",
     "package.json",
     "makefile",
-    "codecov.yml"
+    "codecov.yml",
+    ".pre-commit-config.yaml"
   ],
   "harness_filename_prefixes": [
     "jest.config",
@@ -89,12 +90,17 @@
   ],
   "harness_path_substrings": [
     ".github/workflows/",
-    ".gitlab-ci"
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/"
   ],
   "sensitive_harness_basenames": [
     "pytest.ini",
     "tox.ini",
-    "conftest.py"
+    "conftest.py",
+    ".pre-commit-config.yaml"
   ],
   "sensitive_harness_filename_prefixes": [
     "jest.config",
@@ -102,7 +108,11 @@
   ],
   "sensitive_harness_path_substrings": [
     ".github/workflows/",
-    ".gitlab-ci"
+    ".gitlab-ci",
+    ".claude/settings",
+    ".codex/",
+    ".cursor/",
+    ".husky/"
   ],
   "test_filename_infixes": [
     "_test.",

@@ -429,7 +429,16 @@ fn cli_given_strip_removes_the_whole_block_including_decorators() -> std::io::Re
     let input = strip_payload(&root, "tests/test_a.py", content);
 
     // when
-    let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+    let output = run_checker(
+        &input,
+        &[
+            "--strip",
+            "--strip-policy",
+            "aggressive",
+            "--min-confidence",
+            "low",
+        ],
+    )?;
 
     // then: the decorator line is part of the removed span, and test_b is untouched
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -617,6 +626,63 @@ fn cleanup_pass_driver_removes_only_the_approved_candidate()
 }
 
 #[test]
+fn cleanup_pass_driver_forwards_strip_policy() -> Result<(), Box<dyn std::error::Error>> {
+    // given: an approved no-assertion probe, which needs the aggressive policy
+    let root = prepare_root("driver-policy")?;
+    let content = "def test_probe():\n    print(x)\ndef test_real():\n    assert x\n";
+    write_test_file(&root, "tests/test_a.py", content)?;
+    write_remove_config(
+        &root,
+        r#"{"glob":"tests/*.py","rules":["no-assertion"],"reason":"probe with no assertion left in the suite"}"#,
+    )?;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cleanup-pass");
+
+    // when: the default balanced policy runs
+    let output = Command::new("python3")
+        .arg(script)
+        .arg(&root)
+        .arg("--binary")
+        .arg(env!("CARGO_BIN_EXE_test-checker"))
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("tests/test_a.py: kept test_probe [no-assertion]"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("--strip-policy aggressive"),
+        "stdout: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("tests/test_a.py"))?,
+        content
+    );
+
+    // when: aggressive is forwarded
+    let output = Command::new("python3")
+        .arg(script)
+        .arg(&root)
+        .arg("--binary")
+        .arg(env!("CARGO_BIN_EXE_test-checker"))
+        .arg("--strip-policy")
+        .arg("aggressive")
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}");
+    assert!(
+        stdout.contains("tests/test_a.py: removed test_probe [no-assertion]"),
+        "stdout: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("tests/test_a.py"))?,
+        "def test_real():\n    assert x\n"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn cleanup_candidates_never_modifies_a_file() -> Result<(), Box<dyn std::error::Error>> {
     // given: a repo-shaped directory with one clean test file
     let root = std::env::temp_dir().join(format!("tc-cleanup-{}", std::process::id()));
@@ -652,29 +718,51 @@ fn cleanup_candidates_never_modifies_a_file() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
-fn cli_given_strip_policy_balanced_keeps_low_confidence_candidates() -> std::io::Result<()> {
-    // given: a test whose only finding is low confidence (source-grep-test), approved for removal
-    let content = "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    # only a comment differs\n    assert add(1, 2) == 3\n";
-    let (root, input) = prepare_strip_case(
-        "policy-balanced",
-        content,
-        r#"{"glob":"tests/*.py","rules":["near-duplicate-test"],"reason":"near duplicate differs only by a comment"}"#,
-    )?;
+fn cli_given_strip_policy_balanced_keeps_rule_disallowed_candidates() -> std::io::Result<()> {
+    // given: approved no-assertion (medium) and near-duplicate (low) candidates, both needing
+    // aggressive even with --min-confidence low
+    let cases = [
+        (
+            "policy-balanced-no-assertion",
+            "def test_probe():\n    print(x)\n",
+            r#"{"glob":"tests/*.py","rules":["no-assertion"],"reason":"probe with no assertion left in the suite"}"#,
+            "test_probe",
+            "no-assertion",
+        ),
+        (
+            "policy-balanced-near-duplicate",
+            "def test_a():\n    assert add(1, 2) == 3\n\ndef test_b():\n    # only a comment differs\n    assert add(1, 2) == 3\n",
+            r#"{"glob":"tests/*.py","rules":["near-duplicate-test"],"reason":"near duplicate differs only by a comment"}"#,
+            "test_b",
+            "near-duplicate-test",
+        ),
+    ];
+    for (name, content, config, test_name, rule) in cases {
+        let (root, input) = prepare_strip_case(name, content, config)?;
 
-    // when
-    let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
+        // when
+        let output = run_checker(&input, &["--strip", "--min-confidence", "low"])?;
 
-    // then: balanced keeps low-confidence candidates awaiting approval
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("cleanup pass (balanced): 0 removed, 1 kept awaiting approval."),
-        "stderr: {stderr}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.join("tests/test_a.py"))?,
-        content
-    );
-    let _ = std::fs::remove_dir_all(&root);
+        // then: balanced keeps the approved candidate and notes the policy that would allow it
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cleanup pass (balanced): 0 removed, 1 kept awaiting approval."),
+            "{name}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("kept awaiting approval: {test_name} [{rule}]")),
+            "{name}: {stderr}"
+        );
+        assert!(
+            stderr.contains("--strip-policy aggressive"),
+            "{name}: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("tests/test_a.py"))?,
+            content
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
     Ok(())
 }
 

@@ -60,6 +60,27 @@ fn directive_filter_given_code_line_starting_with_a_directive_prefix_returns_fal
 }
 
 #[test]
+fn directive_filter_given_word_prefix_inside_prose_returns_false() {
+    // given: comments where a word-like directive prefix continues as part of a longer word
+    let filter = DirectiveFilter;
+
+    // when / then: the word prefixes require a non-alphanumeric, non-underscore boundary
+    for text in [
+        "# warning: retry later",
+        "# allowance for legacy tests",
+        "# denied by policy",
+        "# forbidden in this suite",
+        "# biometric fixture",
+        "# sonarqube config",
+        "# codacyx rule",
+        "# deny_all flag",
+        "// biomechanical note",
+    ] {
+        assert!(!filter.should_skip(&finding(text)), "{text}");
+    }
+}
+
+#[test]
 fn apply_filters_given_no_assertion_on_a_code_line_keeps_the_finding() {
     // given: a `no-assertion` finding anchored on a line such as `allowed = ...` or `warn!(...)`
     let findings = vec![

@@ -1881,3 +1881,71 @@ fn check_hook_input_given_marker_in_a_block_comment_suppresses() {
     // then: the comment node proves the marker is a comment, so it suppresses the skip finding
     assert_eq!(result.exit_code, 0, "{}", result.message);
 }
+
+#[test]
+fn check_hook_input_given_claude_settings_disables_hooks_exits_two() {
+    // given: a Claude settings edit that disables hooks with the anchored true value
+    let input = r#"{"tool_name":"Edit","tool_input":{"file_path":".claude/settings.json","old_string":"{\n  \"hooks\": {}\n}\n","new_string":"{\n  \"hooks\": {},\n  \"disableAllHooks\": true\n}\n"}}"#;
+
+    // when
+    let result = check_hook_input(input, "");
+
+    // then
+    assert_eq!(result.exit_code, 2, "{}", result.message);
+    assert!(
+        result.message.contains("gate-weakened"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn check_hook_input_given_husky_no_verify_exits_two() {
+    // given: a husky hook edit that bypasses hooks with --no-verify
+    let input = r#"{"tool_name":"Write","tool_input":{"file_path":".husky/pre-commit","content":"git commit --no-verify -m change\n"}}"#;
+
+    // when
+    let result = check_hook_input(input, "");
+
+    // then
+    assert_eq!(result.exit_code, 2, "{}", result.message);
+    assert!(
+        result.message.contains("gate-weakened"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn check_hook_input_given_coverage_threshold_lowered_edit_exits_two() {
+    // given: a pyproject edit that lowers fail_under from 90 to 80
+    let input = r#"{"tool_name":"Edit","tool_input":{"file_path":"pyproject.toml","old_string":"[tool.coverage.report]\nfail_under = 90\n","new_string":"[tool.coverage.report]\nfail_under = 80\n"}}"#;
+
+    // when
+    let result = check_hook_input(input, "");
+
+    // then
+    assert_eq!(result.exit_code, 2, "{}", result.message);
+    assert!(
+        result.message.contains("coverage-threshold-lowered"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn check_hook_input_given_forced_success_exit_in_a_test_exits_two() {
+    // given: a test body that forces a successful exit
+    let input = r#"{"tool_name":"Write","tool_input":{"file_path":"tests/app.test.js","content":"it('sums', () => {\n  process.exit(0);\n});\n"}}"#;
+
+    // when
+    let result = check_hook_input(input, "");
+
+    // then
+    assert_eq!(result.exit_code, 2, "{}", result.message);
+    assert!(
+        result.message.contains("forced-success-exit"),
+        "{}",
+        result.message
+    );
+}

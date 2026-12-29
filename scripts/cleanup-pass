@@ -2,8 +2,12 @@
 """Run the test-checker cleanup pass over a repository's test files.
 
 For each test file this feeds the real `test-checker` binary a whole-file `Write` payload with
-`--strip --min-confidence low`. The binary analyzes the file on disk and removes only the
-candidates a committed `.test-checker.json` `remove` entry approves; it is the only writer.
+`--strip --min-confidence low --strip-policy <level>` (default `balanced`). The binary analyzes the
+file on disk and removes only the candidates a committed `.test-checker.json` `remove` entry
+approves and the policy allows; it is the only writer.
+
+Pass `--strip-policy aggressive` to approve removal of `no-assertion`, `near-duplicate-test`,
+`source-grep-test`, `echo-test`, or `mirror-implementation-test` candidates.
 
 The driver itself never edits files. It always exits 0 unless the arguments are invalid (exit 2),
 the same contract as `scripts/cleanup-candidates`.
@@ -35,18 +39,19 @@ SKIP_DIRS = {
 }
 REMOVED = re.compile(r"^\s+removed: (.+) \[([^\]]+)\]\s*$")
 KEPT = re.compile(r"^\s+kept awaiting approval: (.+) \[([^\]]+)\]\s*$")
+NOTE = re.compile(r"^\s+note: (.+)\s*$")
 
 
 def is_test_file(path: Path, root: Path) -> bool:
     return is_test_path(path.relative_to(root))
 
 
-def cleanup_file(binary: str, root: Path, path: Path) -> tuple[list, list, str]:
+def cleanup_file(binary: str, root: Path, path: Path, strip_policy: str) -> tuple[list, list, list, str]:
     relative = str(path.relative_to(root))
     try:
         content = path.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
-        return [], [], f"{relative}: could not read: {error}"
+        return [], [], [], f"{relative}: could not read: {error}"
     payload = json.dumps(
         {
             "tool_name": "Write",
@@ -56,16 +61,17 @@ def cleanup_file(binary: str, root: Path, path: Path) -> tuple[list, list, str]:
         }
     ).encode()
     proc = subprocess.run(
-        [binary, "--strip", "--min-confidence", "low"],
+        [binary, "--strip", "--min-confidence", "low", "--strip-policy", strip_policy],
         input=payload,
         capture_output=True,
     )
     stderr = proc.stderr.decode("utf-8", errors="replace")
     removed = [match.groups() for match in map(REMOVED.match, stderr.splitlines()) if match]
     kept = [match.groups() for match in map(KEPT.match, stderr.splitlines()) if match]
+    notes = [match.group(1) for match in map(NOTE.match, stderr.splitlines()) if match]
     if proc.returncode not in (0, 2):
-        return removed, kept, f"{relative}: test-checker exited {proc.returncode}\n{stderr}"
-    return removed, kept, ""
+        return removed, kept, notes, f"{relative}: test-checker exited {proc.returncode}\n{stderr}"
+    return removed, kept, notes, ""
 
 
 def main() -> int:
@@ -73,6 +79,16 @@ def main() -> int:
     parser.add_argument("root", nargs="?", default=".", help="repository to clean (default: .)")
     parser.add_argument(
         "--binary", default="test-checker", help="test-checker binary (default: PATH)"
+    )
+    parser.add_argument(
+        "--strip-policy",
+        choices=("conservative", "balanced", "aggressive"),
+        default="balanced",
+        help=(
+            "strip policy forwarded to test-checker (default: balanced; use aggressive for "
+            "no-assertion, near-duplicate-test, source-grep-test, echo-test, or "
+            "mirror-implementation-test candidates)"
+        ),
     )
     args = parser.parse_args()
     root = Path(args.root).resolve()
@@ -92,20 +108,27 @@ def main() -> int:
     removed_total = 0
     kept_total = 0
     for path in files:
-        removed, kept, error = cleanup_file(args.binary, root, path)
+        removed, kept, notes, error = cleanup_file(
+            args.binary, root, path, args.strip_policy
+        )
         relative = path.relative_to(root)
         for name, rule in removed:
             print(f"{relative}: removed {name} [{rule}]")
         for name, rule in kept:
-            print(f"{relative}: kept {name} [{rule}] (needs a remove entry)")
+            print(
+                f"{relative}: kept {name} [{rule}] "
+                "(needs a remove entry or a permissive --strip-policy)"
+            )
+        for note in notes:
+            print(f"{relative}: note: {note}")
         if error:
             print(error, file=sys.stderr)
         removed_total += len(removed)
         kept_total += len(kept)
 
     print(
-        f"cleanup-pass: {removed_total} removed, {kept_total} kept awaiting approval "
-        f"across {len(files)} test file(s).",
+        f"cleanup-pass ({args.strip_policy}): {removed_total} removed, {kept_total} kept "
+        f"awaiting approval across {len(files)} test file(s).",
         file=sys.stderr,
     )
     return 0

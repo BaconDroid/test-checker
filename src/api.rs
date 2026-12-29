@@ -21,21 +21,6 @@ const EXIT_BLOCK: i32 = 2;
 /// Content above this size is skipped rather than parsed, so a huge write cannot hang the hook.
 const MAX_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
-/// File-level superfluity rules a cleanup pass may remove once a human approves them.
-///
-/// Keep in sync with `CANDIDATE_RULES` in `scripts/cleanup-candidates`; the diff-based integrity
-/// rules are never cleanup candidates.
-const REMOVABLE_RULES: &[&str] = &[
-    "duplicate-test",
-    "near-duplicate-test",
-    "tautological-assertion",
-    "no-assertion",
-    "source-grep-test",
-    "gutted-test",
-    "echo-test",
-    "mirror-implementation-test",
-];
-
 /// The hook tool that produced a change. Claude Code sends `Write`/`Edit`/`MultiEdit`; the
 /// `OpenCode` plugin normalizes to the same names but also forwards `apply_patch`, so matching is
 /// case-insensitive and `apply_patch` behaves like an edit.
@@ -621,7 +606,7 @@ fn strip_report(
     let candidates: Vec<&Finding> = findings
         .iter()
         .filter(|finding| {
-            REMOVABLE_RULES.contains(&finding.rule.as_str())
+            StripPolicy::is_candidate_rule(&finding.rule)
                 && passes_confidence_floor(finding.confidence, min_confidence)
         })
         .collect();
@@ -631,10 +616,26 @@ fn strip_report(
     let mut proposed = Vec::new();
     let mut kept = Vec::new();
     let mut seen_spans = HashSet::new();
+    let mut approved_without_file = false;
+    let mut required_policy: Option<StripPolicy> = None;
     for candidate in &candidates {
-        let approved = !blocked
-            && suppression_config.removable(match_path, &candidate.rule)
-            && policy.allows(candidate.confidence);
+        let approved_by_config =
+            !blocked && suppression_config.removable(match_path, &candidate.rule);
+        let allowed_by_policy = policy.allows_candidate(&candidate.rule, candidate.confidence);
+        if approved_by_config
+            && !allowed_by_policy
+            && let Some(required) = StripPolicy::required_for(&candidate.rule, candidate.confidence)
+        {
+            required_policy = Some(
+                required_policy
+                    .filter(|current| current.rank() >= required.rank())
+                    .unwrap_or(required),
+            );
+        }
+        let approved = approved_by_config && allowed_by_policy;
+        if approved && target.is_none() && !propose {
+            approved_without_file = true;
+        }
         let span = enclosing_span(spans, candidate.line_number);
         let name = span
             .and_then(|span| span.name.clone())
@@ -659,12 +660,6 @@ fn strip_report(
         }
     }
 
-    let approved_without_file = !blocked
-        && !propose
-        && target.is_none()
-        && candidates
-            .iter()
-            .any(|candidate| suppression_config.removable(match_path, &candidate.rule));
     if !propose
         && let (Some(target), Some(content)) = (target, content)
         && !removable_spans.is_empty()
@@ -685,15 +680,24 @@ fn strip_report(
         }
     }
 
-    let note = if blocked {
-        Some("cleanup pass skipped - bypass marker present")
-    } else {
-        approved_without_file.then_some("the target file is not on disk; nothing was rewritten")
-    };
+    let mut notes = Vec::new();
+    if blocked {
+        notes.push("cleanup pass skipped - bypass marker present".to_owned());
+    }
+    if approved_without_file {
+        notes.push("the target file is not on disk; nothing was rewritten".to_owned());
+    }
+    if let Some(required) = required_policy {
+        notes.push(format!(
+            "approved candidates need --strip-policy {} (current: {})",
+            required.as_str(),
+            policy.as_str()
+        ));
+    }
     let summary = strip_summary(
         if propose { &proposed } else { &removed },
         &kept,
-        note,
+        &notes,
         policy,
         propose,
     );
@@ -829,7 +833,7 @@ fn write_atomic(path: &Path, original: &str, bytes: &[u8]) -> std::io::Result<()
 fn strip_summary(
     removed: &[(String, String)],
     kept: &[(String, String)],
-    note: Option<&str>,
+    notes: &[String],
     policy: StripPolicy,
     propose: bool,
 ) -> String {
@@ -859,7 +863,7 @@ fn strip_summary(
         summary.push_str(rule);
         summary.push_str("]\n");
     }
-    if let Some(note) = note {
+    for note in notes {
         summary.push_str("  note: ");
         summary.push_str(note);
         summary.push('\n');
@@ -1261,7 +1265,33 @@ fn harness_result(
             findings.push(finding);
         }
     }
+    findings.extend(harness_coverage_findings(tool, hook_input, file_path));
     gate_and_format(&findings, custom_prompt, min_confidence, 0)
+}
+
+fn harness_coverage_findings(
+    tool: ToolKind,
+    hook_input: &HookInput,
+    file_path: &str,
+) -> Vec<Finding> {
+    match tool {
+        ToolKind::Edit if hook_input.tool_input.edits.is_empty() => {
+            rules::coverage_threshold_findings(
+                &hook_input.tool_input.old_string,
+                &hook_input.tool_input.new_string,
+                file_path,
+            )
+        }
+        ToolKind::Edit | ToolKind::MultiEdit => hook_input
+            .tool_input
+            .edits
+            .iter()
+            .flat_map(|edit| {
+                rules::coverage_threshold_findings(&edit.old_string, &edit.new_string, file_path)
+            })
+            .collect(),
+        ToolKind::Write => Vec::new(),
+    }
 }
 
 /// Added lines (1-based line number, raw text) for the tool input.
