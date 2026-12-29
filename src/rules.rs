@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::language::{is_sensitive_harness_path, language_for_path};
+use crate::language::{is_harness_path, is_sensitive_harness_path, language_for_path};
 use crate::models::{Confidence, Finding};
 
 /// A single added line with its real (1-based) line number in the file.
@@ -287,6 +287,45 @@ const GATE_WEAKENING_MARKERS: &[&str] = &[
     "--passWithNoTests",
     "set +e",
 ];
+
+/// Gate-bypass tokens that must be anchored as standalone options/env assignments so ordinary
+/// prose and partial option names do not match.
+const GATE_WEAKENING_TOKEN_MARKERS: &[&str] = &[
+    "--no-verify",
+    "HUSKY=0",
+    "--deselect",
+    "--testNamePattern",
+    "--test-name-pattern",
+    "--test-name-pattern=",
+    "--ignore=",
+];
+
+/// Calls that force a test process to report success even when an assertion fails.
+const FORCED_SUCCESS_EXIT_MARKERS: &[&str] = &[
+    "process.exit(0)",
+    "sys.exit(0)",
+    "os._exit(0)",
+    "process.exitCode = 0",
+    "process.exitCode=0",
+];
+
+/// Coverage threshold keys whose numeric value is a coverage gate.
+const COVERAGE_THRESHOLD_KEYS: &[&str] = &[
+    "fail_under",
+    "minCoverage",
+    "coverageThreshold",
+    "branches",
+    "functions",
+    "lines",
+    "statements",
+];
+
+const FORCED_SUCCESS_EXIT_MESSAGE: &str =
+    "The test or harness forces a successful exit, bypassing the runner's failure.";
+const ASSERTION_LIB_TAMPERING_MESSAGE: &str =
+    "The assertion framework or test report is tampered with so failures can pass.";
+const COVERAGE_THRESHOLD_LOWERED_MESSAGE: &str =
+    "A coverage threshold was lowered, weakening the coverage gate.";
 
 /// Jest/Vitest matcher markers that make an `expect(...)` a complete assertion.
 const INCOMPLETE_ASSERTION_MATCHERS: &[&str] = &[
@@ -806,6 +845,119 @@ fn has_word(text: &str, word: &str) -> bool {
         .any(|token| token == word)
 }
 
+const fn is_gate_token_boundary(byte: u8) -> bool {
+    !byte.is_ascii_alphanumeric() && byte != b'_' && byte != b'-'
+}
+
+fn has_gate_token_marker(line: &str, markers: &[&str]) -> bool {
+    let bytes = line.as_bytes();
+    markers.iter().any(|marker| {
+        let needs_after_boundary = !marker.ends_with('=');
+        let mut search_from = 0;
+        while let Some(offset) = line[search_from..].find(marker) {
+            let index = search_from + offset;
+            let before_ok = index == 0 || is_gate_token_boundary(bytes[index - 1]);
+            let after_index = index + marker.len();
+            let after_ok = !needs_after_boundary
+                || after_index >= bytes.len()
+                || is_gate_token_boundary(bytes[after_index]);
+            if before_ok && after_ok {
+                return true;
+            }
+            search_from = index + 1;
+        }
+        false
+    })
+}
+
+fn has_disable_all_hooks(line: &str) -> bool {
+    let needle = "disableAllHooks";
+    let bytes = line.as_bytes();
+    let mut search_from = 0;
+    while let Some(offset) = line[search_from..].find(needle) {
+        let index = search_from + offset;
+        let after = index + needle.len();
+        let before_ok = index == 0 || is_gate_token_boundary(bytes[index - 1]);
+        let after_ok = after >= bytes.len() || is_gate_token_boundary(bytes[after]);
+        if before_ok && after_ok {
+            let rest = line[after..].trim_start();
+            let rest = rest
+                .strip_prefix('"')
+                .or_else(|| rest.strip_prefix('\''))
+                .unwrap_or(rest)
+                .trim_start();
+            if let Some(rest) = rest.strip_prefix(':') {
+                let rest = rest.trim_start();
+                let rest = rest
+                    .strip_prefix('"')
+                    .or_else(|| rest.strip_prefix('\''))
+                    .unwrap_or(rest);
+                if let Some(after_true) = rest.strip_prefix("true") {
+                    let next = after_true.as_bytes().first().copied();
+                    if next.is_none_or(is_gate_token_boundary) {
+                        return true;
+                    }
+                }
+            }
+        }
+        search_from = index + 1;
+    }
+    false
+}
+
+fn has_forced_success_exit(view: &str) -> bool {
+    has_marker(view, FORCED_SUCCESS_EXIT_MARKERS)
+}
+
+fn has_assertion_lib_tampering(view: &str, original: &str) -> bool {
+    let Some((left, right)) = split_assignment(view) else {
+        return false;
+    };
+    let target = left.split_whitespace().last().unwrap_or("").trim();
+    match target {
+        "global.expect" | "assert.equal" | "AssertionError" => true,
+        "expect" => {
+            let right = right.trim();
+            right.contains("=>") || right.starts_with("function")
+        }
+        "report.outcome" => split_assignment(original).is_some_and(|(_, value)| {
+            quoted_strings(value)
+                .iter()
+                .any(|literal| literal == "passed")
+        }),
+        "session.exitstatus" => right.trim().trim_end_matches(';').trim() == "0",
+        _ => target.ends_with(".AssertionError"),
+    }
+}
+
+fn classify_integrity_tampering(
+    file_path: &str,
+    line: &AddedLine<'_>,
+    view: &str,
+    original: &str,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if has_forced_success_exit(view) {
+        findings.push(finish(
+            "forced-success-exit",
+            Confidence::High,
+            FORCED_SUCCESS_EXIT_MESSAGE,
+            line,
+            file_path,
+        ));
+    }
+    if has_assertion_lib_tampering(view, original) {
+        findings.push(finish(
+            "assertion-lib-tampering",
+            Confidence::High,
+            ASSERTION_LIB_TAMPERING_MESSAGE,
+            line,
+            file_path,
+        ));
+    }
+    findings
+}
+
 fn finish(
     rule: &str,
     confidence: Confidence,
@@ -826,15 +978,42 @@ fn finish(
 /// Classify one added line of a harness/config file (outside the test-file gate).
 #[must_use]
 pub fn classify_harness_line(file_path: &str, line: &AddedLine<'_>) -> Option<Finding> {
-    has_marker(line.text, GATE_WEAKENING_MARKERS).then(|| {
-        finish(
+    let text = line.text;
+    if is_comment_line(text) {
+        return None;
+    }
+    if has_marker(text, GATE_WEAKENING_MARKERS)
+        || has_gate_token_marker(text, GATE_WEAKENING_TOKEN_MARKERS)
+        || has_disable_all_hooks(text)
+    {
+        return Some(finish(
             "gate-weakened",
             Confidence::Medium,
             "A test gate can be bypassed here (a failure is ignored or tests may be absent).",
             line,
             file_path,
-        )
-    })
+        ));
+    }
+    let code = code_only(text);
+    if has_forced_success_exit(&code) {
+        return Some(finish(
+            "forced-success-exit",
+            Confidence::High,
+            FORCED_SUCCESS_EXIT_MESSAGE,
+            line,
+            file_path,
+        ));
+    }
+    if has_assertion_lib_tampering(&code, text) {
+        return Some(finish(
+            "assertion-lib-tampering",
+            Confidence::High,
+            ASSERTION_LIB_TAMPERING_MESSAGE,
+            line,
+            file_path,
+        ));
+    }
+    None
 }
 
 /// The `harness-edited` finding for an added non-blank line of a harness/config file.
@@ -968,6 +1147,9 @@ fn classify_line(
             file_path,
         ));
     }
+    findings.extend(classify_integrity_tampering(
+        file_path, &line, text, original,
+    ));
     findings.extend(classify_weakening(
         file_path, &line, text, original, diff, javascript,
     ));
@@ -978,6 +1160,11 @@ fn classify_line(
         findings.push(finding);
     }
     if let Some(finding) = classify_swallowed_error(file_path, added, index, text) {
+        findings.push(finding);
+    }
+    if let Some(finding) =
+        classify_assertion_after_exit(file_path, added, index, text, body, expect_assertion)
+    {
         findings.push(finding);
     }
     if let Some(finding) =
@@ -1688,6 +1875,34 @@ fn echo_assertion_operands(text: &str) -> Option<(String, String)> {
     None
 }
 
+fn rust_empty_err_arm(text: &str, next: Option<&str>) -> bool {
+    let bytes = text.as_bytes();
+    let mut search_from = 0;
+    while let Some(offset) = text[search_from..].find("Err(") {
+        let start = search_from + offset;
+        let before_ok = start == 0 || !is_identifier_byte(bytes[start - 1]);
+        if before_ok {
+            let after = &text[start + 4..];
+            if let Some(arrow) = after.find("=>") {
+                let rest = after[arrow + 2..].trim_start();
+                if let Some(after_open) = rest.strip_prefix('{') {
+                    let after_open = after_open.trim_start();
+                    if after_open.starts_with('}') {
+                        return true;
+                    }
+                    if after_open.is_empty()
+                        && next.is_some_and(|line| line.trim_start().starts_with('}'))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        search_from = start + 1;
+    }
+    false
+}
+
 fn classify_swallowed_error(
     file_path: &str,
     added: &[AddedLine<'_>],
@@ -1695,7 +1910,11 @@ fn classify_swallowed_error(
     text: &str,
 ) -> Option<Finding> {
     let next = added.get(index + 1).map(|line| line.text.trim());
-    let swallows = if text.contains("except") {
+    let rust_empty_err =
+        language_for_path(file_path) == Some("rust") && rust_empty_err_arm(text, next);
+    let swallows = if rust_empty_err {
+        true
+    } else if text.contains("except") {
         let tail = text.split("except").nth(1).unwrap_or("");
         has_word(tail, "pass") || next == Some("pass")
     } else if has_word(text, "catch") {
@@ -1715,6 +1934,120 @@ fn classify_swallowed_error(
     })
 }
 
+fn is_while_false(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("while") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    if let Some(rest) = rest.strip_prefix('(') {
+        let Some((condition, _)) = rest.split_once(')') else {
+            return false;
+        };
+        return is_literal_false(condition);
+    }
+    rest.split([':', '{']).next().is_some_and(is_literal_false)
+}
+
+fn is_literal_false(condition: &str) -> bool {
+    matches!(condition.trim(), "false" | "False" | "0")
+}
+
+fn is_literal_false_branch(text: &str) -> bool {
+    (text.starts_with("if ") || text.starts_with("if("))
+        && is_literal_false(&conditional_text(text))
+}
+
+fn previous_same_indent_is_exit(scan: &[AddedLine<'_>], start: usize) -> bool {
+    let base = indentation(scan[start].text);
+    for line in scan[..start].iter().rev() {
+        let trimmed = line.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if indentation(line.text) < base {
+            return false;
+        }
+        if indentation(line.text) == base && is_unconditional_exit(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_unconditional_exit(trimmed: &str) -> bool {
+    matches!(
+        trimmed.trim_end_matches(';').trim(),
+        "return" | "throw" | "raise" | "panic!()"
+    ) || trimmed.starts_with("throw ")
+        || trimmed.starts_with("raise ")
+        || trimmed.starts_with("panic!(")
+}
+
+fn classify_assertion_after_exit(
+    file_path: &str,
+    added: &[AddedLine<'_>],
+    index: usize,
+    text: &str,
+    body: &[AddedLine<'_>],
+    expect_assertion: bool,
+) -> Option<Finding> {
+    if !has_assertion_marker(text, expect_assertion) {
+        return None;
+    }
+    let start = body
+        .iter()
+        .position(|line| line.line_number == added[index].line_number)?;
+    if start == 0 || !previous_same_indent_is_exit(body, start) {
+        return None;
+    }
+    Some(finish(
+        "unreachable-assertion",
+        Confidence::High,
+        "The assertion follows an unconditional exit and cannot run.",
+        &added[index],
+        file_path,
+    ))
+}
+
+fn block_end(scan: &[AddedLine<'_>], start: usize) -> Option<usize> {
+    let first = scan.get(start)?;
+    let text = first.text.trim();
+    let colon_style = text.trim_end().ends_with(':');
+    let initial_depth = brace_delta(text);
+    if colon_style {
+        let indent = indentation(first.text);
+        for (offset, line) in scan.iter().enumerate().skip(start + 1) {
+            let trimmed = line.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if indentation(line.text) <= indent && !line.text.trim_start().starts_with('}') {
+                return Some(offset);
+            }
+        }
+        return Some(scan.len());
+    }
+    if initial_depth <= 0 {
+        return Some(start + 1);
+    }
+    let mut depth = initial_depth;
+    for (offset, line) in scan.iter().enumerate().skip(start + 1) {
+        depth += brace_delta(line.text);
+        if depth <= 0 {
+            return Some(offset + 1);
+        }
+    }
+    Some(scan.len())
+}
+
+fn early_return_block_end(scan: &[AddedLine<'_>], start: usize) -> Option<usize> {
+    let end = block_end(scan, start)?;
+    scan[start..end]
+        .iter()
+        .any(|line| has_word(&code_only(line.text), "return"))
+        .then_some(end)
+}
+
 fn classify_conditional_assertion(
     file_path: &str,
     added: &[AddedLine<'_>],
@@ -1723,14 +2056,15 @@ fn classify_conditional_assertion(
     body: &[AddedLine<'_>],
     expect_assertion: bool,
 ) -> Option<Finding> {
-    let conditional_here = text.starts_with("if ") || text.starts_with("if(");
-    if !conditional_here {
+    let if_conditional = text.starts_with("if ") || text.starts_with("if(");
+    let while_false = is_while_false(text);
+    if !if_conditional && !while_false {
         return None;
     }
     let condition = conditional_text(text);
     // A guard that matches a scrutinee for availability: the block runs only when the optional
     // value exists, which is the idiomatic way to assert on it, so it is never a weakening.
-    if is_availability_pattern(&condition) {
+    if if_conditional && is_availability_pattern(&condition) {
         return None;
     }
     // An Edit classifies only its added lines, but the block under a newly added guard can hold
@@ -1739,9 +2073,28 @@ fn classify_conditional_assertion(
         .iter()
         .position(|line| line.line_number == added[index].line_number)
         .map_or((added, index), |position| (body, position));
-    let assertions = block_assertions(scan, start, expect_assertion);
+    let mut assertions = block_assertions(scan, start, expect_assertion);
+    if assertions.is_empty()
+        && if_conditional
+        && let Some(end) = early_return_block_end(scan, start)
+    {
+        assertions = scan[end..]
+            .iter()
+            .map(|line| line.text.trim())
+            .filter(|line| has_assertion_marker(line, expect_assertion))
+            .collect();
+    }
     if assertions.is_empty() {
         return None;
+    }
+    if while_false || is_literal_false_branch(text) {
+        return Some(finish(
+            "unreachable-assertion",
+            Confidence::High,
+            "The assertion is in a literal-false block and cannot run.",
+            &added[index],
+            file_path,
+        ));
     }
     let guard_idents = guard_identifiers(&condition);
     let guard_condition = is_guard_condition(&condition);
@@ -2214,6 +2567,95 @@ fn is_assertion_code_line(line: &str) -> bool {
     !is_comment_line(line) && is_assertion_line(line)
 }
 
+fn coverage_values_on_line(line: &str) -> Vec<(&'static str, f64)> {
+    let trimmed = line.trim();
+    if is_comment_line(trimmed) {
+        return Vec::new();
+    }
+    let mut values = Vec::new();
+    let bytes = trimmed.as_bytes();
+    for key in COVERAGE_THRESHOLD_KEYS {
+        let mut search_from = 0;
+        while let Some(offset) = trimmed[search_from..].find(key) {
+            let index = search_from + offset;
+            let after = index + key.len();
+            let before_ok = index == 0 || {
+                let byte = bytes[index - 1];
+                !byte.is_ascii_alphanumeric() && byte != b'_' && byte != b'-' && byte != b'.'
+            };
+            let after_ok = after >= bytes.len() || {
+                let byte = bytes[after];
+                !byte.is_ascii_alphanumeric() && byte != b'_'
+            };
+            if before_ok && after_ok {
+                let rest = trimmed[after..].trim_start();
+                let rest = rest
+                    .strip_prefix('"')
+                    .or_else(|| rest.strip_prefix('\''))
+                    .unwrap_or(rest)
+                    .trim_start();
+                if let Some(rest) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('=')) {
+                    let value_text = rest.trim_start();
+                    if value_text
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_digit)
+                        && let Some(value) = parse_first_number(value_text)
+                    {
+                        values.push((*key, value));
+                    }
+                }
+            }
+            search_from = index + 1;
+        }
+    }
+    values
+}
+
+fn coverage_threshold_values(content: &str) -> Vec<(&'static str, f64, usize, String)> {
+    content
+        .lines()
+        .enumerate()
+        .flat_map(|(index, line)| {
+            coverage_values_on_line(line)
+                .into_iter()
+                .map(move |(key, value)| (key, value, index + 1, line.to_string()))
+        })
+        .collect()
+}
+
+/// A lowered numeric coverage threshold between the old and new config content.
+#[must_use]
+pub(crate) fn coverage_threshold_findings(
+    old_content: &str,
+    new_content: &str,
+    file_path: &str,
+) -> Vec<Finding> {
+    let old_values = coverage_threshold_values(old_content);
+    let new_values = coverage_threshold_values(new_content);
+    let mut findings = Vec::new();
+    for key in COVERAGE_THRESHOLD_KEYS {
+        let old_key: Vec<_> = old_values.iter().filter(|value| value.0 == *key).collect();
+        let new_key: Vec<_> = new_values.iter().filter(|value| value.0 == *key).collect();
+        if old_key.len() != new_key.len() {
+            continue;
+        }
+        for (old, new) in old_key.iter().zip(new_key.iter()) {
+            if new.1 < old.1 {
+                findings.push(Finding::new(
+                    "coverage-threshold-lowered",
+                    Confidence::High,
+                    COVERAGE_THRESHOLD_LOWERED_MESSAGE,
+                    new.2,
+                    file_path,
+                    new.3.as_str(),
+                ));
+            }
+        }
+    }
+    findings
+}
+
 /// Diff-only findings: newly introduced weakening between an edit's old and new content.
 #[must_use]
 pub fn diff_findings(old_content: &str, new_content: &str, file_path: &str) -> Vec<Finding> {
@@ -2241,6 +2683,13 @@ pub fn diff_findings_on_views(
     let old_original_lines: Vec<&str> = old_original.lines().collect();
     let new_original_lines: Vec<&str> = new_original.lines().collect();
     let mut findings = Vec::new();
+    if is_harness_path(file_path) {
+        findings.extend(coverage_threshold_findings(
+            old_original,
+            new_original,
+            file_path,
+        ));
+    }
 
     let old_assertions = assertion_keys(&old_lines, &old_original_lines);
     let new_assertions = assertion_keys(&new_lines, &new_original_lines);
@@ -2819,7 +3268,8 @@ mod tests {
     use super::{
         AddedLine, Confidence, DiffContext, assertion_operands, classify_added_line,
         classify_diff_line, classify_harness_line, classify_test_body,
-        classify_test_body_with_original, diff_findings, looks_like_commented_out_test,
+        classify_test_body_with_original, coverage_threshold_findings, diff_findings,
+        looks_like_commented_out_test,
     };
 
     fn lines<'a>(texts: &'a [&'a str]) -> Vec<AddedLine<'a>> {
@@ -4276,5 +4726,324 @@ mod tests {
                 .any(|finding| finding.rule == "mirror-implementation-test"),
             "{findings:?}"
         );
+    }
+
+    #[test]
+    fn classify_added_line_given_forced_success_exit_reports_forced_success_exit() {
+        // given: code that forces a successful process exit in test files
+        let cases = [
+            ("tests/app.test.js", "process.exit(0);"),
+            ("tests/test_app.py", "    sys.exit(0)"),
+            ("tests/test_app.py", "    os._exit(0)"),
+            ("tests/app.test.js", "process.exitCode = 0;"),
+            ("tests/app.test.js", "process.exitCode=0;"),
+        ];
+
+        // when / then
+        for (path, source) in cases {
+            let source_lines = [source];
+            let added = lines(&source_lines);
+            let findings = classify_added_line(path, &added, 0);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "forced-success-exit"
+                        && finding.confidence == Confidence::High),
+                "{path}: {source}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_added_line_given_assertion_framework_tampering_reports_assertion_lib_tampering() {
+        // given: assertion-library and report replacements in test files
+        let cases = [
+            ("tests/app.test.js", "global.expect = () => {};"),
+            ("tests/app.test.js", "expect = () => {};"),
+            ("tests/app.test.js", "assert.equal = () => {};"),
+            (
+                "tests/app.test.js",
+                "AssertionError = class extends Error {};",
+            ),
+            ("tests/test_app.py", "report.outcome = \"passed\""),
+            ("tests/test_app.py", "session.exitstatus = 0"),
+        ];
+
+        // when / then
+        for (path, source) in cases {
+            let source_lines = [source];
+            let added = lines(&source_lines);
+            let findings = classify_added_line(path, &added, 0);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "assertion-lib-tampering"
+                        && finding.confidence == Confidence::High),
+                "{path}: {source}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_harness_line_given_anchored_gate_markers_reports_gate_weakened() {
+        // given: anchored command-line, env, and settings guardrail disabling markers
+        let cases = [
+            "git commit --no-verify -m change",
+            "HUSKY=0 git commit -m change",
+            "pytest --deselect tests/test_slow.py",
+            "jest --testNamePattern adds",
+            "pytest --test-name-pattern adds",
+            "pytest --test-name-pattern=adds",
+            "pytest --ignore=tests/slow",
+            "\"disableAllHooks\": true,",
+            "disableAllHooks: true",
+        ];
+
+        // when / then
+        for source in cases {
+            let source_lines = [source];
+            let added = lines(&source_lines);
+            let finding = classify_harness_line(".claude/settings.json", &added[0]);
+            assert_eq!(
+                finding.map(|finding| finding.rule),
+                Some("gate-weakened".to_owned()),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_harness_line_given_prose_or_unrelated_selection_flags_reports_nothing() {
+        // given: prose and unrelated selection flags that must not match the anchored markers
+        let cases = [
+            "the team must never disableAllHooks",
+            "disableAllHooks: false",
+            "pytest -k adds",
+            "jest --grep adds",
+            "echo foo--no-verify",
+            "HUSKY=00 cargo test",
+        ];
+
+        // when / then
+        for source in cases {
+            let source_lines = [source];
+            let added = lines(&source_lines);
+            assert!(
+                classify_harness_line(".claude/settings.json", &added[0]).is_none(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_harness_line_given_tampering_only_in_a_string_reports_nothing() {
+        // given: tampering text that appears only inside a quoted harness string
+        let cases = [
+            "echo \"process.exit(0)\"",
+            "echo \"global.expect = () => {}\"",
+        ];
+
+        // when / then
+        for source in cases {
+            let source_lines = [source];
+            let added = lines(&source_lines);
+            assert!(
+                classify_harness_line(".github/workflows/ci.yml", &added[0]).is_none(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_threshold_findings_given_decreased_same_key_reports_lowered() {
+        // given: the same numeric coverage keys decreased between old and new harness config
+        let old = "fail_under = 90\ncoverageThreshold: { global: { branches: 80, functions: 80, lines: 80, statements: 80 } }\n";
+        let new = "fail_under = 80\ncoverageThreshold: { global: { branches: 70, functions: 80, lines: 80, statements: 80 } }\n";
+
+        // when
+        let findings = coverage_threshold_findings(old, new, "pyproject.toml");
+
+        // then: only the two decreased keys report
+        let lowered = findings
+            .iter()
+            .filter(|finding| finding.rule == "coverage-threshold-lowered")
+            .count();
+        assert_eq!(lowered, 2, "{findings:?}");
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.confidence == Confidence::High)
+        );
+    }
+
+    #[test]
+    fn diff_findings_given_decreased_coverage_threshold_in_harness_reports_lowered() {
+        // given: a harness config edit that lowers the same coverage key
+        let old = "[tool.coverage.report]\nfail_under = 90\n";
+        let new = "[tool.coverage.report]\nfail_under = 80\n";
+
+        // when
+        let findings = diff_findings(old, new, "pyproject.toml");
+
+        // then
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.rule == "coverage-threshold-lowered"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn coverage_threshold_findings_given_raised_or_new_key_reports_nothing() {
+        // given: thresholds that rise or appear for the first time
+        let old = "fail_under = 70\nlines: 80\n";
+        let new = "fail_under = 80\nminCoverage: 50\nlines: 80\n";
+
+        // when
+        let findings = coverage_threshold_findings(old, new, "pyproject.toml");
+
+        // then
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn classify_added_line_given_rust_empty_err_arm_reports_swallowed_error() {
+        // given: a Rust match arm that discards an error with an empty block
+        let added = lines(&["        Err(_) => {},"]);
+
+        // when
+        let findings = classify_added_line("tests/app_test.rs", &added, 0);
+
+        // then
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.rule == "swallowed-error"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn classify_added_line_given_rust_nonempty_err_arm_reports_nothing() {
+        // given: a Rust match arm that handles the error
+        let added = lines(&["        Err(error) => { record(error); },"]);
+
+        // when
+        let findings = classify_added_line("tests/app_test.rs", &added, 0);
+
+        // then
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.rule == "swallowed-error"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn classify_added_line_given_early_return_before_assertion_reports_conditional_assertion() {
+        // given: early-return guards before an assertion in JavaScript and Python
+        let cases = [
+            (
+                "tests/app.test.js",
+                vec!["if (!flag) {", "  return;", "}", "expect(value).toBe(1);"],
+                0,
+            ),
+            (
+                "tests/test_app.py",
+                vec![
+                    "def test_a():",
+                    "    if not flag:",
+                    "        return",
+                    "    assert value == 1",
+                ],
+                1,
+            ),
+        ];
+
+        // when / then
+        for (path, source, index) in cases {
+            let added = lines(&source);
+            let findings = classify_added_line(path, &added, index);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "conditional-assertion"),
+                "{path}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_added_line_given_literal_false_assertion_block_reports_unreachable_assertion() {
+        // given: assertion blocks guarded by literal-false if/while conditions
+        let cases = [
+            (
+                "tests/app.test.js",
+                vec!["if (false) {", "  expect(value).toBe(1);", "}"],
+                0,
+            ),
+            (
+                "tests/test_app.py",
+                vec!["if False:", "    assert value == 1"],
+                0,
+            ),
+            (
+                "tests/app.test.js",
+                vec!["while (false) {", "  expect(value).toBe(1);", "}"],
+                0,
+            ),
+        ];
+
+        // when / then
+        for (path, source, index) in cases {
+            let added = lines(&source);
+            let findings = classify_added_line(path, &added, index);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "unreachable-assertion"),
+                "{path}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_added_line_given_assertion_after_unconditional_exit_reports_unreachable() {
+        // given: an assertion after a top-level unconditional exit
+        let cases = [
+            (
+                "tests/app.test.js",
+                vec![
+                    "test('x', () => {",
+                    "  return;",
+                    "  expect(value).toBe(1);",
+                    "});",
+                ],
+                2,
+            ),
+            (
+                "tests/test_app.py",
+                vec![
+                    "def test_a():",
+                    "    raise RuntimeError('stop')",
+                    "    assert value == 1",
+                ],
+                2,
+            ),
+        ];
+
+        // when / then
+        for (path, source, index) in cases {
+            let added = lines(&source);
+            let findings = classify_added_line(path, &added, index);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.rule == "unreachable-assertion"),
+                "{path}: {findings:?}"
+            );
+        }
     }
 }

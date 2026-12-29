@@ -2109,3 +2109,37 @@ fn detect_edit_given_guard_added_around_existing_assertion_reports_conditional_a
         );
     }
 }
+
+#[test]
+fn detect_given_forced_success_exit_in_comment_or_string_reports_nothing() {
+    // given: the marker text appears only in a comment and a string literal inside a test body
+    let source = "it('wraps', () => {\n  // process.exit(0)\n  const message = \"process.exit(0)\";\n  expect(message).toContain('x');\n});\n";
+
+    // when
+    let findings = TestDetector::new().detect(source, "tests/app.test.js", true, true);
+
+    // then
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.rule == "forced-success-exit"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn detect_given_report_outcome_passed_reports_assertion_lib_tampering() {
+    // given: a Python test that forces the report outcome to passed
+    let source = "def test_a():\n    report.outcome = \"passed\"\n    assert value == 1\n";
+
+    // when
+    let findings = TestDetector::new().detect(source, "tests/test_app.py", true, true);
+
+    // then: the masked view hides the literal, but original text supplies it for the rule
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.rule == "assertion-lib-tampering"),
+        "{findings:?}"
+    );
+}

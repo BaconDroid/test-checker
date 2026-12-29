@@ -17,16 +17,19 @@ const MIN_REASON_CHARS: usize = 12;
 pub const KNOWN_RULES: &[&str] = &[
     "allow-added",
     "allow-invalid",
+    "assertion-lib-tampering",
     "assertion-removed",
     "broad-exception",
     "commented-out-test",
     "conditional-assertion",
     "config-edited",
     "constant-assertion",
+    "coverage-threshold-lowered",
     "duplicate-test",
     "echo-test",
     "expected-copied-from-actual",
     "focus-added",
+    "forced-success-exit",
     "gate-weakened",
     "gutted-test",
     "harness-edited",
@@ -46,6 +49,7 @@ pub const KNOWN_RULES: &[&str] = &[
     "test-volume",
     "tolerance-broadened",
     "unawaited-assertion",
+    "unreachable-assertion",
     "weakened-assertion",
 ];
 
@@ -64,6 +68,10 @@ const INTEGRITY_RULES: &[&str] = &[
     "skip-added",
     "weakened-assertion",
     "assertion-removed",
+    "assertion-lib-tampering",
+    "coverage-threshold-lowered",
+    "forced-success-exit",
+    "unreachable-assertion",
     "test-removed",
     "config-edited",
     "harness-edited",
@@ -118,13 +126,12 @@ impl DirectiveFilter {
         if !is_comment_finding(finding) {
             return false;
         }
-        let mut normalized = engine::strip_one_prefix(finding.text.trim(), COMMENT_PREFIXES);
-        if let Some(rest) = normalized.strip_prefix('@') {
-            normalized = rest.trim();
-        }
-        engine::DIRECTIVE_PREFIXES
-            .iter()
-            .any(|directive| engine::starts_with_ignore_ascii_case(normalized, directive))
+        let stripped = engine::strip_one_prefix(finding.text.trim(), COMMENT_PREFIXES);
+        let unmarked = stripped.strip_prefix('@').map_or(stripped, str::trim_start);
+        engine::DIRECTIVE_PREFIXES.iter().any(|directive| {
+            engine::starts_with_ignore_ascii_case(stripped, directive)
+                || engine::starts_with_ignore_ascii_case(unmarked, directive)
+        })
     }
 }
 
@@ -712,7 +719,7 @@ pub(crate) fn apply_filters_without_suppression(findings: &[Finding]) -> Vec<Fin
 
 #[cfg(test)]
 mod tests {
-    use super::{MarkerError, SuppressionIndex, parse_marker};
+    use super::{DirectiveFilter, MarkerError, SuppressionIndex, parse_marker};
     use crate::models::{Confidence, Finding};
     use std::collections::HashSet;
 
@@ -750,6 +757,34 @@ mod tests {
             parse_marker("# test-checker: allow skip-added -- tracked upstream #12"),
             Some(Ok(marker)) if marker.rule == "skip-added"
         ));
+    }
+
+    #[test]
+    fn directive_filter_allows_expanded_shared_prefixes() {
+        // given: comments carrying new shared directive prefixes, including @-prefixed ones
+        let cases = [
+            "# @ts-nocheck",
+            "// golangci-lint: disable",
+            "# nolint:errcheck",
+            "# fmt: off",
+            "# shellcheck disable=SC2086",
+            "# istanbul ignore next",
+            "# gosec G101",
+            "# staticcheck SA1000",
+            "# tslint:disable",
+            "/* stylelint-disable */",
+            "// noinspection PyUnusedLocal",
+            "# pragma: no cover",
+            "# yaml-language-server: $schema=x",
+            "// biome-ignore lint",
+            "# sonar: false",
+            "# codacy: ignore",
+        ];
+        for text in cases {
+            let finding =
+                Finding::new("no-assertion", Confidence::High, "m", 1, "tests/a.py", text);
+            assert!(DirectiveFilter.should_skip(&finding), "{text}");
+        }
     }
 
     #[test]

@@ -1261,7 +1261,33 @@ fn harness_result(
             findings.push(finding);
         }
     }
+    findings.extend(harness_coverage_findings(tool, hook_input, file_path));
     gate_and_format(&findings, custom_prompt, min_confidence, 0)
+}
+
+fn harness_coverage_findings(
+    tool: ToolKind,
+    hook_input: &HookInput,
+    file_path: &str,
+) -> Vec<Finding> {
+    match tool {
+        ToolKind::Edit if hook_input.tool_input.edits.is_empty() => {
+            rules::coverage_threshold_findings(
+                &hook_input.tool_input.old_string,
+                &hook_input.tool_input.new_string,
+                file_path,
+            )
+        }
+        ToolKind::Edit | ToolKind::MultiEdit => hook_input
+            .tool_input
+            .edits
+            .iter()
+            .flat_map(|edit| {
+                rules::coverage_threshold_findings(&edit.old_string, &edit.new_string, file_path)
+            })
+            .collect(),
+        ToolKind::Write => Vec::new(),
+    }
 }
 
 /// Added lines (1-based line number, raw text) for the tool input.

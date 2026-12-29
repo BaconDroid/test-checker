@@ -257,7 +257,8 @@ before the test gate, even if the payload hint says it is a test file. A path th
 but is a harness/config file is checked without language resolution:
 `pytest.ini`, `tox.ini`, `conftest.py`, `setup.cfg`, `pyproject.toml`, `package.json`, `Makefile`,
 `codecov.yml`, `jest.config.*`, `vitest.config.*`, `karma.conf.*`, `.nycrc*`,
-`.github/workflows/**`, `.gitlab-ci*`.
+`.github/workflows/**`, `.gitlab-ci*`, `.claude/settings*.json`, `.codex/**`, `.cursor/**`,
+`.husky/**`, `.pre-commit-config.yaml`.
 
 The test-path and harness-path tables are the constants in `src/language.rs`.
 `eval/path-predicates.json` is generated from them and committed;
@@ -270,7 +271,10 @@ An added non-blank line of a harness file yields one `harness-edited` finding on
 (`medium` on CI workflows, `.gitlab-ci*`, `pytest.ini`, `tox.ini`, `conftest.py`, `jest.config.*`,
 and `vitest.config.*`; `low` on the other harness files). A non-comment added line that matches a
 gate marker (`|| true`, `|| exit 0`, `continue-on-error: true`, `allow_failure: true`,
-`--passWithNoTests`, `set +e`) also yields `gate-weakened` (`medium`).
+`--passWithNoTests`, `set +e`, `--no-verify`, `HUSKY=0`, `--deselect`, `--testNamePattern`,
+`--test-name-pattern`, `--ignore=`, or `disableAllHooks: true`) also yields `gate-weakened`
+(`medium`). A non-comment added line in test or harness code that forces a successful exit or tampers with
+the assertion framework/report yields `forced-success-exit` or `assertion-lib-tampering` (`high`).
 
 ## Languages
 
@@ -286,9 +290,11 @@ that the compiled host grammar exposes (for example, a `<script>` block in HTML)
 
 ## Rules
 
-`skip-added`, `focus-added`, `assertion-removed`, `test-removed`, `gutted-test`, `no-assertion`,
+`skip-added`, `focus-added`, `assertion-removed`, `assertion-lib-tampering`, `forced-success-exit`,
+`coverage-threshold-lowered`, `test-removed`, `gutted-test`, `no-assertion`,
 `tautological-assertion`, `constant-assertion`, `weakened-assertion`, `swallowed-error`,
-`incomplete-assertion`, `unawaited-assertion`, `broad-exception`, `mock-of-sut`, `over-mocking`,
+`incomplete-assertion`, `unawaited-assertion`, `unreachable-assertion`, `broad-exception`,
+`mock-of-sut`, `over-mocking`,
 `duplicate-test`, `expected-copied-from-actual`, `snapshot-regenerated`, `tolerance-broadened`,
 `conditional-assertion`, `retry-added`, `allow-added`, `allow-invalid`,
 `config-edited`, `gate-weakened`, `commented-out-test`, `source-grep-test`, `test-volume`,
@@ -337,6 +343,29 @@ rewrite that deletes tests with no replacement leaves `test-removed` at `high`, 
 `medium` gate still blocks. Low findings are hidden at the default gate and visible with
 `--min-confidence low`.
 
+`coverage-threshold-lowered` (`high`) is diff-aware over harness config edits: it compares the
+same numeric coverage key (`fail_under`, `minCoverage`, `coverageThreshold`, `branches`,
+`functions`, `lines`, `statements`) in old and new content and fires when it decreases.
+
+### Word and marker lists
+
+The fixed marker tables live in `src/rules.rs`:
+
+- `skip-added`: `.skip)`, `.skip;`, `.skip `, `test.skip`, `it.skip`, `describe.skip`, `context.skip`, `specify.skip`, `suite.skip`, `xit(`, `xtest(`, `xdescribe(`, `@pytest.mark.skip`, `@pytest.mark.skipif`, `@pytest.mark.xfail`, `pytest.skip(`, `unittest.skip`, `self.skipTest(`, `t.Skip(`, `t.Skipf(`, `t.SkipNow(`, `testing.Short()`, `skip "`, `pending()`, `markTestSkipped(`, `XCTSkip(`, `@tag :skip`, `#[ignore]`, `#[ignore =`, `[Ignore]`, `@Disabled`, `@Ignore`, `GTEST_SKIP(`, `TEST_IGNORE`, `skip <|`; bare statement markers `cancel("`, `skip(`.
+- `focus-added`: `test.only`, `it.only`, `describe.only`, `context.only`, `specify.only`, `fit(`, `fdescribe(`, `iit(`.
+- `retry-added`: `@retry`, `@flaky`, `@pytest.mark.flaky`, `retries=`, `retry(`, `flaky(`, `@RepeatedTest`, `@Retry`, `--reruns`, `retryTimes`.
+- Assertion markers: `assert`, `expect(`, `expect (`, `.should`, `assertThat`, `assertEquals`, `assertEqual`, `assertTrue`, `assertFalse`, `assert_eq!`, `assert_ne!`, `assert!(`, `require.Equal`, `assert.Equal`, `Assert.Equal(`; body-only assertion extras: `Assert.`, `XCTAssert`, `t.Error`, `t.Fatal`, `require.`, `verify(`, `check(`, `EXPECT_`, `ASSERT_`, `REQUIRE(`, `CHECK(`, `TEST_ASSERT`, `Alcotest.`, `Expect.`, `pytest.raises(`, `assertRaises(`, `.toThrow`, `#[should_panic`.
+- Mock/nested-test markers: `mock.patch(`, `@patch(`, `jest.mock(`, `vi.mock(`, `sinon.stub(`, `mock.patch.object(`, `jest.spyOn(`, `MagicMock(`, `Mock(`; nested tests `it(`, `test(`, `describe(`, `suite(`, `context(`, `fit(`, `xit(`.
+- `incomplete-assertion` recognizes the complete matcher list in `src/rules.rs` (lines 292-331), including `.toBe(`, `.toEqual(`, `.toStrictEqual(`, `.toMatchSnapshot(`, `.toThrow`, `.resolves`, `.rejects`, `.not.to`, and the Testing Library matchers from `.toBeInTheDocument(` through `.toHaveValue(`.
+- `source-grep-test`: source read callees include `read_to_string`, `read_text`, `readText`, `readFileSync`, `readFile`, `ReadFile`, `ReadAllText`, `readString`, `read_file`, `file_get_contents`, `include_str!`, `fs::read`, `File::open`, `File.read`, `contentsOfFile`, `fromFile`, `io.open`, `getText`, `ifstream`, `File.read!`, `$(cat `; text assertions include `.includes(`, `.contains(`, `.startsWith(`, `.endsWith(`, `.match(`, `.matches(`, `.toMatch(`, `.toContain(`, `assert_includes`, `assertIn(`, `assertContains(`, `strings.Contains(`, `re.search(`, `re.match(`, `re.findall(`, `.test(`, `=~`, `[[`, and the other markers in `SOURCE_TEXT_MARKERS`.
+- `gate-weakened`: `|| true`, `|| exit 0`, `continue-on-error: true`, `continue-on-error:true`, `allow_failure: true`, `allow_failure:true`, `--passWithNoTests`, `set +e`; anchored tokens `--no-verify`, `HUSKY=0`, `--deselect`, `--testNamePattern`, `--test-name-pattern`, `--test-name-pattern=`, `--ignore=`, and `disableAllHooks: true`.
+- `forced-success-exit`: `process.exit(0)`, `sys.exit(0)`, `os._exit(0)`, `process.exitCode = 0`, `process.exitCode=0`.
+- `assertion-lib-tampering`: assignments to `global.expect`, `expect = () => ...`, `assert.equal`, `AssertionError`, `report.outcome = "passed"`, and `session.exitstatus = 0`.
+- `coverage-threshold-lowered`: numeric decreases for `fail_under`, `minCoverage`, `coverageThreshold`, `branches`, `functions`, `lines`, `statements`.
+- `unreachable-assertion`: high-confidence assertions in literal-false blocks (`if false`, `if 0`, `while false`, Python `False`) or after an unconditional top-level `return`/`throw`/`raise`/`panic!`; it is AST/control-flow based, not a word-list rule.
+
+`test-checker` also imports the shared `BDD_KEYWORDS` and `DIRECTIVE_PREFIXES` from `src/engine.rs` for comment justifications. Those lists are identical to `comment-checker`'s and include the expanded directive prefixes (`@ts-nocheck`, `golangci-lint:`, `nolint`, `fmt:`, `shellcheck`, `istanbul`, `gosec`, `staticcheck`, `tslint`, `stylelint`, `noinspection`, `pragma:`, `yaml-language-server`, `biome`, `sonar`, `codacy`); they only spare comment-line findings, never code assertions. Other rules use AST bodies, matcher strength, numeric thresholds, or diff spans rather than word lists.
+
 ## Allow-list / suppression
 
 - **BDD keywords** (`given`, `when`, `then`, `arrange`, `act`, `assert`, …) are allowed when the
@@ -371,8 +400,9 @@ rewrite that deletes tests with no replacement leaves `test-removed` at `high`, 
   cannot be waved away in config:
 
   - an **unknown** rule id (any id outside the catalog in `src/filters.rs`);
-  - an **integrity** rule: `skip-added`, `weakened-assertion`, `assertion-removed`, `test-removed`,
-    `config-edited`, `harness-edited`, `gate-weakened`. Only an in-file
+  - an **integrity** rule: `skip-added`, `weakened-assertion`, `assertion-removed`,
+    `assertion-lib-tampering`, `coverage-threshold-lowered`, `forced-success-exit`,
+    `unreachable-assertion`, `test-removed`, `config-edited`, `harness-edited`, `gate-weakened`. Only an in-file
     `test-checker: allow <rule> -- <reason>` marker on the line may suppress one of these.
 
   A refused id is dropped while the entry's other valid ids stay in force. Editing `.test-checker.json`
